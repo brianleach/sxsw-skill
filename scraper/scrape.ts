@@ -15,8 +15,8 @@
  *   - schedule.sxsw.com (GET pages, POST search, GET event details)
  *
  * Local files written:
- *   - scraper/output/sxsw-2026-schedule.json
- *   - scraper/output/sxsw-2026-index.json
+ *   - skill/data/sxsw-<year>-schedule.json
+ *   - skill/data/sxsw-<year>-index.json
  */
 
 import fs from 'node:fs';
@@ -24,12 +24,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const OUTPUT_DIR = path.join(__dirname, 'output');
-const SCHEDULE_FILE = path.join(OUTPUT_DIR, 'sxsw-2026-schedule.json');
-const INDEX_FILE = path.join(OUTPUT_DIR, 'sxsw-2026-index.json');
-
 const BASE_URL = 'https://schedule.sxsw.com';
 const YEAR = '2026';
+
+// One copy of the data: the scraper writes straight into the skill's data folder.
+const OUTPUT_DIR = path.join(__dirname, '..', 'skill', 'data');
+const SCHEDULE_FILE = path.join(OUTPUT_DIR, `sxsw-${YEAR}-schedule.json`);
+const INDEX_FILE = path.join(OUTPUT_DIR, `sxsw-${YEAR}-index.json`);
 const DELAY_MS = 150; // delay between detail requests
 const BATCH_SIZE = 10; // concurrent detail fetches per batch
 

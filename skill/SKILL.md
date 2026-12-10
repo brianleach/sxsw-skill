@@ -1,6 +1,6 @@
 ---
 name: sxsw-skill
-description: SXSW 2026 schedule lookup, event search, speaker info, and recommendations for the March 12-18 conference and festivals in Austin, TX. Use when the user asks about SXSW events, sessions, music showcases, film screenings, speakers, venues, or schedule planning.
+description: SXSW schedule lookup, event search, speaker info, and recommendations for the March conference and festivals in Austin, TX, for any festival year whose schedule is loaded. Use when the user asks about SXSW events, sessions, music showcases, film screenings, speakers, venues, or schedule planning.
 homepage: "https://github.com/brianleach/sxsw-skill"
 license: MIT
 metadata:
@@ -14,19 +14,18 @@ metadata:
     install: []
 ---
 
-# SXSW 2026 Schedule Skill
+# SXSW Schedule Skill
 
-Real-time SXSW 2026 schedule lookup, event search, speaker info, and recommendations for the March 12-18 conference and festivals in Austin, TX.
+SXSW schedule lookup, event search, speaker info, and recommendations for the March conference and festivals in Austin, TX. Each festival year is its own dataset; `node scripts/sxsw.ts info` names the loaded year, its dates, and when the data was scraped.
 
 ## When to Use
 
-- User asks about SXSW 2026 schedule, events, sessions, or speakers
+- User asks about the SXSW schedule, events, sessions, or speakers
 - User asks "What's happening at SXSW today/tomorrow/on [date]"
 - User wants SXSW recommendations, must-see events, or keynotes
 - User asks about SXSW venue locations or event times
 - User asks about music showcases, film screenings, or comedy events
 - User asks about specific speakers or topics at SXSW
-- User asks about any SXSW 2026 related queries
 - User mentions SXSW, South by Southwest, or the Austin March conference
 
 ## Data Sources
@@ -35,8 +34,9 @@ The skill uses a **local-first** approach with a pre-scraped schedule dataset:
 
 | Source | Type | Description |
 |--------|------|-------------|
-| `data/sxsw-2026-schedule.json` | Local JSON | Complete schedule with 3,400+ events |
-| `data/sxsw-2026-index.json` | Local JSON | Search index (by date, track, venue, format, speaker, keyword) |
+| `data/festivals.json` | Local JSON | Festival calendar: dates, time zone, key dates, and notes per year |
+| `data/sxsw-<year>-schedule.json` | Local JSON | Complete schedule for one festival year |
+| `data/sxsw-<year>-index.json` | Local JSON | Search index (by date, track, venue, format, speaker, keyword) |
 | Web search | Live | Supplemental — for schedule changes, cancellations, breaking news |
 
 ### When to Use Web Search
@@ -62,7 +62,7 @@ node scripts/sxsw.ts recommend      # keynotes & featured sessions
 The CLI at `scripts/sxsw.ts` supports these commands:
 
 ```bash
-# List/filter events
+# List/filter events (dates are examples from 2026)
 node scripts/sxsw.ts events --date 2026-03-14
 node scripts/sxsw.ts events --track "AI"
 node scripts/sxsw.ts events --venue "JW Marriott"
@@ -84,17 +84,19 @@ node scripts/sxsw.ts info
 
 Filters can be combined. Add `--verbose` for descriptions and speaker details. Add `--limit N` to cap results.
 
+### Choosing the Year
+
+Every command takes `--year <YYYY>`. Without it the CLI uses `SXSW_YEAR` if set, else the latest year that has schedule data. Pass `--year` when the user names a year.
+
+### Honest Answers
+
+- A year listed in `data/festivals.json` without schedule data prints "The SXSW <year> schedule is not loaded yet ..." and exits with code 3 (`--json`: `{"status": "no_data", ...}`). Tell the user the schedule is not loaded; never say there are no events. Web search can cover what is announced so far.
+- `today` and `tomorrow` outside the festival window say how many days until or since the festival (`--json`: `{"status": "outside_festival", ...}`) and name a later calendar year whose schedule is not loaded yet.
+- Every answer carries the data's scrape date (`scraped_at`). Mention it when the data may be stale.
+
 ## Key Dates Reference
 
-| Date | Day | Notes |
-|------|-----|-------|
-| 2026-03-12 | Thursday | Opening day — keynotes, featured sessions begin |
-| 2026-03-13 | Friday | Full programming, film premieres begin |
-| 2026-03-14 | Saturday | Peak day — all tracks active |
-| 2026-03-15 | Sunday | Music showcases ramp up |
-| 2026-03-16 | Monday | Music festival in full swing |
-| 2026-03-17 | Tuesday | Final conference sessions, music continues |
-| 2026-03-18 | Wednesday | Closing day |
+`node scripts/sxsw.ts info` prints the selected year's festival dates, key dates, and venue notes from `data/festivals.json`.
 
 ## Tips for Users
 
@@ -148,4 +150,4 @@ The skill scripts themselves make no network requests — they read only local J
 
 ## Trust Statement
 
-This skill reads a pre-scraped copy of the publicly available SXSW 2026 schedule. It makes no network requests, requires no API keys, and stores no user data. The scraped data can be refreshed by running the included scraper.
+This skill reads a pre-scraped copy of the publicly available SXSW schedule for each loaded festival year. It makes no network requests, requires no API keys, and stores no user data. The scraped data can be refreshed by running the included scraper.
