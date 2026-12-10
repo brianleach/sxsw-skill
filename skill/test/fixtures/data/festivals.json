@@ -1,0 +1,20 @@
+{
+  "note": "Synthetic calendar for tests: 2040 has a fixture schedule, 2041 has none.",
+  "years": {
+    "2040": {
+      "start": "2040-03-10",
+      "end": "2040-03-14",
+      "time_zone": "America/Chicago",
+      "status": "confirmed",
+      "city": "Example City",
+      "key_dates": [{ "date": "2040-03-10", "note": "Opening day" }],
+      "notes": ["Fixture note"]
+    },
+    "2041": {
+      "start": "2041-03-09",
+      "end": "2041-03-13",
+      "time_zone": "America/Chicago",
+      "status": "announced"
+    }
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "note": "Festival dates per year, in the festival's local time zone. A year listed here without a schedule data file is known but not loaded yet.",
+  "years": {
+    "2026": {
+      "start": "2026-03-12",
+      "end": "2026-03-18",
+      "time_zone": "America/Chicago",
+      "status": "confirmed",
+      "city": "Austin, TX",
+      "key_dates": [
+        { "date": "2026-03-12", "note": "Opening day: keynotes, featured sessions begin" },
+        { "date": "2026-03-13", "note": "Full programming, film premieres begin" },
+        { "date": "2026-03-14", "note": "Peak day: all tracks active" },
+        { "date": "2026-03-15", "note": "Music showcases ramp up" },
+        { "date": "2026-03-16", "note": "Music festival in full swing" },
+        { "date": "2026-03-17", "note": "Final conference sessions, music continues" },
+        { "date": "2026-03-18", "note": "Closing day" }
+      ],
+      "notes": [
+        "Registrant pickup: Austin Convention Center",
+        "Main venue areas: Austin Convention Center, JW Marriott, Hilton, Fairmont",
+        "Music showcases: downtown bars and venues along 6th St, Red River, Rainey St"
+      ]
+    },
+    "2027": {
+      "start": "2027-03-15",
+      "end": "2027-03-21",
+      "time_zone": "America/Chicago",
+      "status": "announced",
+      "status_note": "Dates as announced on sxsw.com (read 2026-09-29); confirm when the schedule publishes.",
+      "city": "Austin, TX",
+      "key_dates": [],
+      "notes": []
+    }
+  }
+}

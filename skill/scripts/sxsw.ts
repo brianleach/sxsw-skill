@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 
 /**
- * SXSW 2026 Schedule CLI
+ * SXSW Schedule CLI (any festival year with data loaded)
  *
  * Security manifest:
- *   Env vars read: none
+ *   Env vars read: SXSW_YEAR (default year), SXSW_DATA_DIR (data folder,
+ *     default ../data), SXSW_NOW (ISO date-time used as "now", for tests)
  *   External endpoints: none (local data only)
- *   Local files read: data/sxsw-2026-schedule.json, data/sxsw-2026-index.json
+ *   Local files read: data/festivals.json, data/sxsw-<year>-schedule.json,
+ *     data/sxsw-<year>-index.json
  *   Local files written: none
  *   User input: CLI arguments only (sanitized via parseArgs)
  */
@@ -17,9 +19,17 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = path.join(__dirname, '..', 'data');
-const SCHEDULE_FILE = path.join(DATA_DIR, 'sxsw-2026-schedule.json');
-const INDEX_FILE = path.join(DATA_DIR, 'sxsw-2026-index.json');
+const DATA_DIR = process.env.SXSW_DATA_DIR || path.join(__dirname, '..', 'data');
+const CALENDAR_FILE = path.join(DATA_DIR, 'festivals.json');
+const DEFAULT_TIME_ZONE = 'America/Chicago';
+
+// Exit code for "this year is known but its schedule is not loaded".
+const EXIT_NO_DATA = 3;
+
+// Set once in main() from --year, SXSW_YEAR, or the latest year with data.
+let YEAR = '';
+let SCHEDULE_FILE = '';
+let INDEX_FILE = '';
 
 // ── Interfaces ─────────────────────────────────────────────────────
 
@@ -70,7 +80,19 @@ interface SearchIndex {
   aggregations?: Record<string, { key: string; count: number }[]>;
 }
 
+interface Festival {
+  start: string;
+  end: string;
+  time_zone?: string;
+  status?: string;
+  status_note?: string;
+  city?: string;
+  key_dates?: { date: string; note: string }[];
+  notes?: string[];
+}
+
 interface EventFilterOptions {
+  year?: string;
   date?: string;
   track?: string;
   venue?: string;
@@ -119,6 +141,35 @@ function loadIndex(): SearchIndex {
   return _index!;
 }
 
+function loadCalendar(): Record<string, Festival> {
+  if (!fs.existsSync(CALENDAR_FILE)) return {};
+  const parsed = JSON.parse(fs.readFileSync(CALENDAR_FILE, 'utf8'));
+  return parsed.years ?? {};
+}
+
+function yearsWithData(): string[] {
+  if (!fs.existsSync(DATA_DIR)) return [];
+  return fs.readdirSync(DATA_DIR)
+    .map(f => /^sxsw-(\d{4})-schedule\.json$/.exec(f)?.[1])
+    .filter((y): y is string => Boolean(y))
+    .sort();
+}
+
+function dataFiles(year: string): { schedule: string; index: string } {
+  return {
+    schedule: path.join(DATA_DIR, `sxsw-${year}-schedule.json`),
+    index: path.join(DATA_DIR, `sxsw-${year}-index.json`),
+  };
+}
+
+// The selected year's festival window: the calendar entry, else the data's own range.
+function festivalWindow(): Festival {
+  const fest = loadCalendar()[YEAR];
+  if (fest) return fest;
+  const { date_range } = loadSchedule();
+  return { start: date_range.start, end: date_range.end };
+}
+
 function getEventsMap(): Map<string, SXSWEvent> {
   if (!_eventsMap) {
     const schedule = loadSchedule();
@@ -164,14 +215,39 @@ function fmtDateLong(dateStr: string): string {
   });
 }
 
-function getTodayCST(): string {
-  return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+function now(): Date {
+  const override = process.env.SXSW_NOW;
+  if (!override) return new Date();
+  const d = new Date(override);
+  if (Number.isNaN(d.getTime())) throw new Error(`SXSW_NOW is not a valid date: ${override}`);
+  return d;
 }
 
-function getTomorrowCST(): string {
-  const d = new Date();
-  d.setDate(d.getDate() + 1);
-  return d.toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+function todayIn(timeZone: string): string {
+  return now().toLocaleDateString('en-CA', { timeZone });
+}
+
+function addDays(dateStr: string, days: number): string {
+  const d = new Date(dateStr + 'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function daysBetween(from: string, to: string): number {
+  return Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86_400_000);
+}
+
+// "March 12-18", or "March 30-April 2" across a month boundary.
+function fmtRange(start: string, end: string): string {
+  const month = (s: string) => new Date(s + 'T12:00:00').toLocaleDateString('en-US', { month: 'long' });
+  const day = (s: string) => Number(s.slice(8, 10));
+  return month(start) === month(end)
+    ? `${month(start)} ${day(start)}-${day(end)}`
+    : `${month(start)} ${day(start)}-${month(end)} ${day(end)}`;
+}
+
+function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? '' : 's'}`;
 }
 
 // ── Formatters ──────────────────────────────────────────────────────
@@ -217,7 +293,7 @@ function printEvents(events: SXSWEvent[], { title, verbose = false, limit = 0, j
 
   if (json) {
     outputJson({
-      title: title || 'SXSW 2026 Events',
+      title: title || `SXSW ${YEAR} Events`,
       scraped_at: schedule.scraped_at,
       total_matching: events.length,
       showing: display.length,
@@ -384,8 +460,8 @@ function cmdEvents(opts: EventFilterOptions): void {
   if (opts.search) filters.push(`search="${opts.search}"`);
 
   const title = filters.length > 0
-    ? `SXSW 2026 Events (${filters.join(', ')})`
-    : 'SXSW 2026 Events';
+    ? `SXSW ${YEAR} Events (${filters.join(', ')})`
+    : `SXSW ${YEAR} Events`;
 
   printEvents(events, { title, verbose: opts.verbose, limit: opts.limit ? parseInt(opts.limit) : 0, json: opts.json });
 }
@@ -447,6 +523,7 @@ function cmdSpeakers(opts: EventFilterOptions): void {
       const limit = opts.limit ? parseInt(opts.limit) : 0;
       const display = limit > 0 ? speakers.slice(0, limit) : speakers;
       outputJson({
+        scraped_at: loadSchedule().scraped_at,
         total: speakers.length,
         showing: display.length,
         speakers: display.map(([name, ids]) => ({ name, session_count: ids.length })),
@@ -454,7 +531,8 @@ function cmdSpeakers(opts: EventFilterOptions): void {
       return;
     }
 
-    console.log(`\nSXSW 2026 Speakers (${speakers.length} total)\n`);
+    console.log(`\nSXSW ${YEAR} Speakers (${speakers.length} total)`);
+    console.log(`Data freshness: scraped ${loadSchedule().scraped_at}\n`);
     console.log('Top speakers by session count:');
     for (const [name, ids] of speakers.slice(0, 50)) {
       console.log(`  ${name} — ${ids.length} session(s)`);
@@ -472,13 +550,15 @@ function cmdVenues(opts: EventFilterOptions = {}): void {
 
   if (opts.json) {
     outputJson({
+      scraped_at: loadSchedule().scraped_at,
       total: venues.length,
       venues: venues.map(([name, ids]) => ({ name, event_count: ids.length })),
     });
     return;
   }
 
-  console.log(`\nSXSW 2026 Venues (${venues.length} total)\n`);
+  console.log(`\nSXSW ${YEAR} Venues (${venues.length} total)`);
+  console.log(`Data freshness: scraped ${loadSchedule().scraped_at}\n`);
   for (const [venue, ids] of venues) {
     console.log(`  ${venue} — ${ids.length} event(s)`);
   }
@@ -489,10 +569,11 @@ function cmdTracks(opts: EventFilterOptions = {}): void {
 
   if (index.aggregations?.theme) {
     if (opts.json) {
-      outputJson({ tracks: index.aggregations.theme });
+      outputJson({ scraped_at: loadSchedule().scraped_at, tracks: index.aggregations.theme });
       return;
     }
-    console.log(`\nSXSW 2026 Tracks\n`);
+    console.log(`\nSXSW ${YEAR} Tracks`);
+    console.log(`Data freshness: scraped ${loadSchedule().scraped_at}\n`);
     for (const t of index.aggregations.theme) {
       console.log(`  ${t.key} — ${t.count} event(s)`);
     }
@@ -503,33 +584,70 @@ function cmdTracks(opts: EventFilterOptions = {}): void {
 
     if (opts.json) {
       outputJson({
+        scraped_at: loadSchedule().scraped_at,
         total: tracks.length,
         tracks: tracks.map(([name, ids]) => ({ name, event_count: ids.length })),
       });
       return;
     }
 
-    console.log(`\nSXSW 2026 Tracks & Tags (${tracks.length} shown)\n`);
+    console.log(`\nSXSW ${YEAR} Tracks & Tags (${tracks.length} shown)`);
+    console.log(`Data freshness: scraped ${loadSchedule().scraped_at}\n`);
     for (const [track, ids] of tracks) {
       console.log(`  ${track} — ${ids.length} event(s)`);
     }
   }
 }
 
-function cmdToday(opts: EventFilterOptions = {}): void {
-  const today = getTodayCST();
-  if (!opts.json) {
-    console.log(`\nToday is ${fmtDateLong(today)} (Austin time)`);
-  }
-  cmdEvents({ ...opts, date: today });
-}
+// Today or tomorrow: the day's events inside the festival window, and how far
+// away the festival is outside it, instead of a bare "No events found".
+function cmdDay(label: 'Today' | 'Tomorrow', opts: EventFilterOptions = {}): void {
+  const fest = festivalWindow();
+  const today = todayIn(fest.time_zone ?? DEFAULT_TIME_ZONE);
+  const date = label === 'Today' ? today : addDays(today, 1);
 
-function cmdTomorrow(opts: EventFilterOptions = {}): void {
-  const tomorrow = getTomorrowCST();
-  if (!opts.json) {
-    console.log(`\nTomorrow is ${fmtDateLong(tomorrow)} (Austin time)`);
+  if (date >= fest.start && date <= fest.end) {
+    if (!opts.json) {
+      console.log(`\n${label} is ${fmtDateLong(date)} (Austin time)`);
+    }
+    cmdEvents({ ...opts, date });
+    return;
   }
-  cmdEvents({ ...opts, date: tomorrow });
+
+  const before = date < fest.start;
+  const days = before ? daysBetween(date, fest.start) : daysBetween(fest.end, date);
+  const range = `${fmtRange(fest.start, fest.end)}, ${YEAR}`;
+  const message = before
+    ? `SXSW ${YEAR} (${range}) starts in ${plural(days, 'day')}.`
+    : `SXSW ${YEAR} (${range}) ended ${plural(days, 'day')} ago.`;
+  const calendar = loadCalendar();
+  const loaded = new Set(yearsWithData());
+  const next = before ? undefined : Object.keys(calendar).sort().find(y => y > YEAR && !loaded.has(y));
+  const nextNote = next
+    ? `SXSW ${next} (${fmtRange(calendar[next].start, calendar[next].end)}, ${next}) is in the calendar, but its schedule is not loaded yet.`
+    : undefined;
+  const schedule = loadSchedule();
+
+  if (opts.json) {
+    outputJson({
+      status: 'outside_festival',
+      year: Number(YEAR),
+      date,
+      festival: { start: fest.start, end: fest.end },
+      ...(before ? { days_until: days } : { days_since: days }),
+      message,
+      ...(next ? { next_year_without_data: Number(next) } : {}),
+      scraped_at: schedule.scraped_at,
+      events: [],
+    });
+    return;
+  }
+
+  console.log(`\n${label} is ${fmtDateLong(date)} (Austin time)`);
+  console.log(message);
+  if (nextNote) console.log(nextNote);
+  console.log(`No SXSW ${YEAR} events on this date.`);
+  console.log(`Data freshness: scraped ${schedule.scraped_at}`);
 }
 
 function cmdRecommend(opts: EventFilterOptions = {}): void {
@@ -550,7 +668,7 @@ function cmdRecommend(opts: EventFilterOptions = {}): void {
 
   if (opts.json) {
     const result: Record<string, unknown> = {
-      title: 'SXSW 2026 Must-See Events (Keynotes, Featured Sessions, Fireside Chats)',
+      title: `SXSW ${YEAR} Must-See Events (Keynotes, Featured Sessions, Fireside Chats)`,
       scraped_at: schedule.scraped_at,
       total: featured.length,
       events: featured.map(e => ({
@@ -569,7 +687,7 @@ function cmdRecommend(opts: EventFilterOptions = {}): void {
   }
 
   printEvents(featured, {
-    title: 'SXSW 2026 Must-See Events (Keynotes, Featured Sessions, Fireside Chats)',
+    title: `SXSW ${YEAR} Must-See Events (Keynotes, Featured Sessions, Fireside Chats)`,
     verbose: true,
   });
 
@@ -591,8 +709,12 @@ function cmdInfo(opts: EventFilterOptions = {}): void {
     event_count: ids.length,
   }));
 
+  const fest = festivalWindow();
+
   if (opts.json) {
     outputJson({
+      year: Number(YEAR),
+      festival: fest,
       scraped_at: schedule.scraped_at,
       event_count: schedule.event_count,
       date_range: schedule.date_range,
@@ -609,7 +731,7 @@ function cmdInfo(opts: EventFilterOptions = {}): void {
     return;
   }
 
-  console.log('\nSXSW 2026 Dataset Info');
+  console.log(`\nSXSW ${YEAR} Dataset Info`);
   console.log(`  Scraped at: ${schedule.scraped_at}`);
   console.log(`  Total events: ${schedule.event_count}`);
   console.log(`  Date range: ${schedule.date_range.start} to ${schedule.date_range.end}`);
@@ -625,16 +747,48 @@ function cmdInfo(opts: EventFilterOptions = {}): void {
     console.log(`  ${item.label} (${item.date}): ${item.event_count} events`);
   }
 
-  console.log('\nSXSW 2026 runs March 12-18 in Austin, TX');
-  console.log('  Registrant pickup: Austin Convention Center');
-  console.log('  Main venue areas: Austin Convention Center, JW Marriott, Hilton, Fairmont');
-  console.log('  Music showcases: downtown bars and venues along 6th St, Red River, Rainey St');
+  if (fest.key_dates?.length) {
+    console.log('\nKey dates:');
+    for (const k of fest.key_dates) {
+      console.log(`  ${fmtDate(k.date)} (${k.date}): ${k.note}`);
+    }
+  }
+
+  const status = fest.status === 'announced' ? ' (dates announced, not yet confirmed)' : '';
+  console.log(`\nSXSW ${YEAR} runs ${fmtRange(fest.start, fest.end)}${fest.city ? ` in ${fest.city}` : ''}${status}`);
+  for (const note of fest.notes ?? []) {
+    console.log(`  ${note}`);
+  }
+}
+
+// A year with no schedule file: say so plainly, never "No events found".
+function noData(opts: EventFilterOptions, calendar: Record<string, Festival>): never {
+  const latest = yearsWithData().at(-1);
+  const fest = calendar[YEAR];
+  const when = fest
+    ? `festival ${fmtRange(fest.start, fest.end)}, ${YEAR}${fest.status === 'announced' ? ', dates announced' : ''}`
+    : 'not in the festival calendar';
+  const tail = latest ? `; use --year ${latest} for ${latest}` : '';
+  const message = `The SXSW ${YEAR} schedule is not loaded yet (${when}). Showing nothing for ${YEAR}${tail}.`;
+
+  if (opts.json) {
+    outputJson({
+      status: 'no_data',
+      year: Number(YEAR),
+      festival: fest ? { start: fest.start, end: fest.end, status: fest.status } : null,
+      latest_year_with_data: latest ? Number(latest) : null,
+      message,
+    });
+  } else {
+    console.log(message);
+  }
+  process.exit(EXIT_NO_DATA);
 }
 
 // ── CLI entry point ─────────────────────────────────────────────────
 
 const USAGE = `
-SXSW 2026 Schedule CLI
+SXSW Schedule CLI
 
 Usage:
   sxsw.ts <command> [options]
@@ -650,7 +804,11 @@ Commands:
   info        Show dataset info and key dates
 
 Global options:
+  --year <YYYY>         Festival year (default: SXSW_YEAR, else the latest year with data)
   --json                Output structured JSON (for programmatic use)
+
+A year that is in the festival calendar but has no schedule loaded prints a
+"not loaded yet" message and exits with code 3 (JSON: {"status": "no_data"}).
 
 Events options:
   --date <YYYY-MM-DD>   Filter by date
@@ -664,8 +822,8 @@ Events options:
 Speakers options:
   --search <name>       Search for a speaker by name
 
-Examples:
-  sxsw.ts events --date 2026-03-14
+Examples (2026 shown as an example year):
+  sxsw.ts events --date 2026-03-14 --year 2026
   sxsw.ts events --track "AI" --verbose
   sxsw.ts events --search "machine learning"
   sxsw.ts speakers --search "Amy Webb"
@@ -677,6 +835,7 @@ function main(): void {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
+      year: { type: 'string' },
       date: { type: 'string' },
       track: { type: 'string' },
       venue: { type: 'string' },
@@ -701,8 +860,8 @@ function main(): void {
     speakers: () => cmdSpeakers(values),
     venues: () => cmdVenues(values),
     tracks: () => cmdTracks(values),
-    today: () => cmdToday(values),
-    tomorrow: () => cmdTomorrow(values),
+    today: () => cmdDay('Today', values),
+    tomorrow: () => cmdDay('Tomorrow', values),
     recommend: () => cmdRecommend(values),
     info: () => cmdInfo(values),
   };
@@ -713,6 +872,20 @@ function main(): void {
     console.error('Run with --help for usage info');
     process.exit(1);
   }
+
+  const year = values.year ?? process.env.SXSW_YEAR ?? yearsWithData().at(-1);
+  if (!year) {
+    console.error(`Error: No schedule data found in ${DATA_DIR}`);
+    console.error('Run the scraper first to generate schedule data.');
+    process.exit(EXIT_NO_DATA);
+  }
+  if (!/^\d{4}$/.test(year)) {
+    console.error(`Error: Year must be four digits, got "${year}"`);
+    process.exit(1);
+  }
+  YEAR = year;
+  ({ schedule: SCHEDULE_FILE, index: INDEX_FILE } = dataFiles(year));
+  if (!fs.existsSync(SCHEDULE_FILE)) noData(values, loadCalendar());
 
   handler();
 }

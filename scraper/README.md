@@ -1,12 +1,12 @@
-# SXSW 2026 Schedule Scraper
+# SXSW Schedule Scraper
 
-Scrapes the SXSW 2026 schedule from [schedule.sxsw.com](https://schedule.sxsw.com/2026) using their internal search API and public event detail endpoints.
+Scrapes the SXSW schedule from [schedule.sxsw.com](https://schedule.sxsw.com) using their internal search API and public event detail endpoints. The year is set by `YEAR` in `scrape.ts`.
 
 ## How It Works
 
 1. Fetches a CSRF token from the schedule site (required for search)
 2. POSTs to the search endpoint to get all events and films in one request
-3. Fetches full details for each event via the public `/api/web/2026/events/{id}` endpoint
+3. Fetches full details for each event via the public `/api/web/{year}/events/{id}` endpoint
 4. Normalizes the data and builds a search index
 
 ## Running the Scraper
@@ -23,18 +23,20 @@ Or directly:
 node scraper/scrape.ts
 ```
 
-No dependencies beyond Node.js 18+ (uses built-in `fetch`).
+No dependencies beyond Node.js 22.18+ (or 23.6+), which runs the `.ts` file directly and has built-in `fetch`.
 
 ## Output Files
 
 | File | Description |
 |------|-------------|
-| `output/sxsw-2026-schedule.json` | Complete schedule with all event details |
-| `output/sxsw-2026-index.json` | Search index with lookups by date, track, venue, format, speaker, and keywords |
+| `skill/data/sxsw-<year>-schedule.json` | Complete schedule with all event details |
+| `skill/data/sxsw-<year>-index.json` | Search index with lookups by date, track, venue, format, speaker, and keywords |
+
+The scraper writes straight into the skill's data folder, so the repository keeps one copy of each year's data.
 
 Both files include a `scraped_at` timestamp so consumers know how fresh the data is.
 
-## Schedule JSON Structure
+## Schedule JSON Structure (2026 shown as an example)
 
 ```json
 {

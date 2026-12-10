@@ -1,23 +1,23 @@
-# :guitar: SXSW 2026 Schedule — OpenClaw Skill
+# :guitar: SXSW Schedule: OpenClaw Skill
 
-> **Your personal guide to SXSW 2026.** Search 3,400+ events, find speakers, browse music showcases, film screenings, and keynotes for the March 12-18 conference and festivals in Austin, TX.
+> **Your personal guide to SXSW.** Search thousands of events, find speakers, browse music showcases, film screenings, and keynotes for the March conference and festivals in Austin, TX, for any festival year whose schedule is loaded.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Node.js 18+](https://img.shields.io/badge/node-18%2B-green.svg)](https://nodejs.org)
+[![Node.js 22.18+](https://img.shields.io/badge/node-22.18%2B-green.svg)](https://nodejs.org)
 [![ClawdHub](https://img.shields.io/badge/ClawdHub-Skill-green.svg)](https://clawhub.ai)
 
 ---
 
 ## Why This Skill?
 
-SXSW is massive — 3,400+ events across 195 venues over 7 days. Finding what you actually want to see is a project in itself. This skill gives your OpenClaw agent instant access to the full schedule so you can:
+SXSW is massive: the 2026 festival, for example, had 3,400+ events across 195 venues over 7 days. Finding what you actually want to see is a project in itself. This skill gives your OpenClaw agent instant access to the full schedule so you can:
 
 - **Ask in plain English** — "What AI panels are on Friday?" instead of scrolling through pages
 - **Get recommendations** — Keynotes, featured sessions, and fireside chats highlighted automatically
 - **Search by anything** — Date, track, venue, format, speaker, or free-text keywords
 - **Plan your day** — "What's happening today?" groups events by time slot with venues
 
-**How it works:** The skill ships with a pre-scraped copy of the complete SXSW 2026 schedule from [schedule.sxsw.com](https://schedule.sxsw.com/2026). Your agent reads the local data for instant answers and can supplement with web search for last-minute changes and breaking news. No API keys, no accounts, no setup beyond install.
+**How it works:** The skill ships with a pre-scraped copy of the SXSW schedule from [schedule.sxsw.com](https://schedule.sxsw.com), one data file per festival year, plus a festival calendar (`skill/data/festivals.json`). Ask about a year whose dates are known but whose schedule is not loaded yet and the skill says so instead of reporting no events. Your agent reads the local data for instant answers and can supplement with web search for last-minute changes and breaking news. No API keys, no accounts, no setup beyond install.
 
 ---
 
@@ -31,9 +31,9 @@ clawhub install brianleach/sxsw-skill
 
 **2. That's it.**
 
-No API keys. No accounts. No configuration. The complete SXSW 2026 schedule is bundled with the skill.
+No API keys. No accounts. No configuration. The schedule data is bundled with the skill; `sxsw.ts info` names the loaded year and when it was scraped.
 
-> **What just happened?** The skill installed a pre-scraped dataset of 3,400+ SXSW events with a search index. Your agent can now answer any SXSW schedule question instantly from local data.
+> **What just happened?** The skill installed a pre-scraped SXSW schedule dataset with a search index. Your agent can now answer any SXSW schedule question instantly from local data.
 
 ---
 
@@ -92,14 +92,14 @@ The skill checks local data first for instant results, then supplements with web
 
 | Command | Description |
 |---------|-------------|
-| `sxsw.ts events --date 2026-03-14` | Events on a specific date |
+| `sxsw.ts events --date 2026-03-14` | Events on a specific date (2026 as an example) |
 | `sxsw.ts events --track "AI"` | Filter by track/category |
 | `sxsw.ts events --venue "JW Marriott"` | Filter by venue |
 | `sxsw.ts events --format "keynote"` | Filter by format type |
 | `sxsw.ts events --search "machine learning"` | Full-text search |
 | `sxsw.ts events --search "climate" --verbose` | Search with descriptions |
 | `sxsw.ts speakers --search "Amy Webb"` | Find speaker sessions |
-| `sxsw.ts venues` | List all 195 venues |
+| `sxsw.ts venues` | List all venues |
 | `sxsw.ts tracks` | List all tracks/categories |
 | `sxsw.ts today` | Today's events |
 | `sxsw.ts tomorrow` | Tomorrow's events |
@@ -108,19 +108,13 @@ The skill checks local data first for instant results, then supplements with web
 
 Filters can be combined. Add `--verbose` for descriptions and speaker details. Add `--limit N` to cap results.
 
+Every command takes `--year <YYYY>`; without it the CLI uses `SXSW_YEAR`, else the latest year with data. A year in the festival calendar without a loaded schedule prints "The SXSW <year> schedule is not loaded yet" and exits with code 3 (`--json`: `{"status": "no_data"}`). `today` and `tomorrow` outside the festival say how many days until or since it.
+
 ---
 
 ## Key Dates Reference
 
-| Date | Day | What's Happening |
-|------|-----|-----------------|
-| **March 12** | Thursday | Opening day — keynotes begin, conference sessions, film premieres |
-| **March 13** | Friday | Full programming across all tracks, music showcases begin |
-| **March 14** | Saturday | Peak day — 500+ events, all tracks active |
-| **March 15** | Sunday | Conference continues, music showcases ramp up |
-| **March 16** | Monday | Music festival in full swing, final conference tracks |
-| **March 17** | Tuesday | Final conference sessions, music continues |
-| **March 18** | Wednesday | Closing day — wrap-up sessions, final showcases |
+Festival dates, key dates and venue notes live per year in `skill/data/festivals.json`. `sxsw.ts info` prints them for the selected year.
 
 ---
 
@@ -143,7 +137,7 @@ cd sxsw-skill/skill
 
 | Requirement | Version | Notes |
 |-------------|---------|-------|
-| Node.js | 18+ | Uses built-in `fetch` and ES modules |
+| Node.js | 22.18+ (or 23.6+) | Runs the `.ts` scripts directly with built-in type stripping |
 | npm | any | No runtime dependencies |
 | API keys | none | Zero-config — schedule data is bundled |
 
@@ -153,17 +147,18 @@ cd sxsw-skill/skill
 
 | Source | Type | Events | Updated |
 |--------|------|--------|---------|
-| [schedule.sxsw.com](https://schedule.sxsw.com/2026) | Scraped JSON | 3,400+ | Pre-bundled |
+| [schedule.sxsw.com](https://schedule.sxsw.com) | Scraped JSON | Per year | Pre-bundled |
 | Web search | Live supplement | As needed | Real-time |
 
-The bundled dataset includes the complete SXSW 2026 schedule scraped from the official site. Web search supplements the local data for schedule changes, cancellations, and breaking news.
+The bundled dataset includes the SXSW schedule scraped from the official site, one file per festival year. Web search supplements the local data for schedule changes, cancellations, and breaking news.
 
 **Want to refresh the data?** Run the included scraper:
 ```bash
 cd scraper
 ./scrape.sh
-cp output/*.json ../skill/data/
 ```
+
+The scraper writes straight into `skill/data/`, the one copy the skill reads.
 
 ---
 
@@ -177,11 +172,15 @@ cp output/*.json ../skill/data/
 
 **Solution:** All times are displayed in Central Time (Austin). The raw data stores UTC timestamps — the CLI converts automatically.
 
+### The schedule for this year is not loaded yet
+
+**Solution:** The festival calendar knows the year's dates, but no schedule file for it ships with the skill yet. Use `--year` with a loaded year, or refresh the data once the schedule publishes.
+
 ### Data seems outdated
 
 **Solution:** Check the data freshness timestamp in any command output. To refresh, run the scraper:
 ```bash
-cd scraper && ./scrape.sh && cp output/*.json ../skill/data/
+cd scraper && ./scrape.sh
 ```
 
 ### Film screenings missing dates
@@ -192,7 +191,7 @@ cd scraper && ./scrape.sh && cp output/*.json ../skill/data/
 
 ## Learn More
 
-- [SXSW 2026 Official Schedule](https://schedule.sxsw.com/2026)
+- [SXSW Official Schedule](https://schedule.sxsw.com)
 - [SXSW Attend Guide](https://www.sxsw.com/attend/)
 - [OpenClaw Documentation](https://docs.openclaw.ai)
 - [ClawdHub Skills](https://clawhub.ai)
@@ -208,4 +207,4 @@ cd scraper && ./scrape.sh && cp output/*.json ../skill/data/
 | **License** | MIT |
 | **Source** | [github.com/brianleach/sxsw-skill](https://github.com/brianleach/sxsw-skill) |
 
-**Built with data from [schedule.sxsw.com](https://schedule.sxsw.com/2026) — your AI agent's guide to SXSW 2026.**
+**Built with data from [schedule.sxsw.com](https://schedule.sxsw.com): your AI agent's guide to SXSW.**
