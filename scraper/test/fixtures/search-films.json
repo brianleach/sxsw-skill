@@ -1,0 +1,7 @@
+{
+  "hits": [
+    { "_id": "360306", "_source": { "name": "#Skyking", "theme": "Documentary Spotlight" } },
+    { "_id": "000001", "_source": { "name": "Example Documentary" } }
+  ],
+  "aggregations": []
+}

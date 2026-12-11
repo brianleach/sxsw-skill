@@ -1,27 +1,46 @@
 # SXSW Schedule Scraper
 
-Scrapes the SXSW schedule from [schedule.sxsw.com](https://schedule.sxsw.com) using their internal search API and public event detail endpoints. The year is set by `YEAR` in `scrape.ts`.
+Scrapes the SXSW schedule from [schedule.sxsw.com](https://schedule.sxsw.com) using their internal search API and public event detail endpoints. The year comes from `--year` (else `SXSW_YEAR`); its festival dates come from `skill/data/festivals.json`, so add a new year there first.
 
 ## How It Works
 
 1. Fetches a CSRF token from the schedule site (required for search)
 2. POSTs to the search endpoint to get all events and films in one request
 3. Fetches full details for each event via the public `/api/web/{year}/events/{id}` endpoint
-4. Normalizes the data and builds a search index
+4. Normalizes the data, checks its shape, and builds a search index
+
+Everything that turns a response into data (CSRF extraction, search parsing, normalization, the shape guard, the index) is a pure function in `parse.ts`, tested on fixtures in `test/` with no network (`npm test` at the repo root).
+
+## Is the year live? (`check`)
+
+```bash
+node scraper/scrape.ts check --year 2027          # or: node skill/scripts/sxsw.ts check --year 2027
+node scraper/scrape.ts check --year 2027 --json
+```
+
+Two GETs (the year's schedule page and one detail path), no POST and no scraping. It reports `published` (exit 0), `not_published` (the schedule page is a 404, exit 4) or `unreachable` (a network error or another failure status, shown in the output, exit 5). Run it before a scrape.
 
 ## Running the Scraper
 
 ```bash
 cd scraper
 chmod +x scrape.sh
-./scrape.sh
+./scrape.sh 2027              # runs check, then the scrape
 ```
 
 Or directly:
 
 ```bash
-node scraper/scrape.ts
+node scraper/scrape.ts --year 2027 --limit 20   # smoke run: 20 detail pages, written to a temp folder
+node scraper/scrape.ts --year 2027 --dry-run    # full scrape, written to a temp folder
+node scraper/scrape.ts --year 2027              # full scrape into skill/data/
 ```
+
+`node scraper/scrape.ts --help` lists every option.
+
+## Shape guard
+
+Every event must have an id, a title, and either a date or an event type known to be undated (`Screening`, `Session`, `Special Event`). If more than 5% of events fail (`--max-invalid-share` changes the limit), the scrape stops with the first failures listed and writes nothing. A search response without a `hits` array, or a hit without `_id` and `_source`, stops it too. Undated events are kept and counted in the summary. Both files are written to a temp file and renamed, so a reader never sees half a file.
 
 No dependencies beyond Node.js 22.18+ (or 23.6+), which runs the `.ts` file directly and has built-in `fetch`.
 
@@ -34,7 +53,7 @@ No dependencies beyond Node.js 22.18+ (or 23.6+), which runs the `.ts` file dire
 
 The scraper writes straight into the skill's data folder, so the repository keeps one copy of each year's data.
 
-Both files include a `scraped_at` timestamp so consumers know how fresh the data is.
+Both files include a `scraped_at` timestamp and the `scraper_version` that wrote them.
 
 ## Schedule JSON Structure (2026 shown as an example)
 
@@ -65,7 +84,7 @@ Both files include a `scraped_at` timestamp so consumers know how fresh the data
 
 ## Rate Limiting
 
-The scraper fetches event details in batches of 10 with 150ms delays between batches. A full scrape of ~3000+ events takes about 5-10 minutes.
+The scraper fetches event details in batches of 10 with 150ms delays between batches. `--batch-size` can only go lower and `--delay-ms` only higher. A full scrape of ~3000+ events takes about 5-10 minutes.
 
 ## Data Sources
 

@@ -1,0 +1,43 @@
+{
+  "PP1162126": {
+    "name": "Building a New, Future-Proof University in 2026",
+    "description": "What happens when an academic's vision for transforming higher education meets building an actual university? This session looks at what it took.",
+    "track": "Workplace",
+    "experience_level": "Deep Understanding",
+    "venue": { "id": "V2415", "name": "Waterloo Ballroom 5-6", "address": "Example address 1" },
+    "tags": [
+      { "id": 2555, "name": "Post-Secondary Learning", "sort": "POST-SECONDARY LEARNING", "alpha": "P" },
+      { "id": 1311, "name": "Design Thinking", "sort": "DESIGN THINKING", "alpha": "D" }
+    ],
+    "contributors": [
+      { "name": "Panelist One", "title": "Founder", "company": "Example University" },
+      { "name": "Panelist Two", "role": "Moderator", "company": "Example Media" }
+    ]
+  },
+  "OE46802": {
+    "name": "Ramadan Iftar",
+    "description": "Dinner will be held at sunset.",
+    "tags": []
+  },
+  "360306": {
+    "title": "#Skyking",
+    "synopsis": "",
+    "screenings": []
+  },
+  "000001": {
+    "title": "Example Documentary",
+    "synopsis": "A placeholder film used to test the screening path.",
+    "tags": [{ "id": 2037, "name": "Documentary" }],
+    "directors": [{ "name": "Director One" }],
+    "contributors": [{ "name": "Producer One", "role": "Producer" }],
+    "screenings": [
+      {
+        "date": "2026-03-13",
+        "start_time": "2026-03-13T20:00:00Z",
+        "end_time": "2026-03-13T21:38:00Z",
+        "venue": { "id": "V1926", "name": "Violet Crown 2", "address": "Example address 2" }
+      },
+      { "date": "2026-03-15", "start_time": "2026-03-15T17:00:00Z", "venue": { "id": "V1927", "name": "Violet Crown 3" } }
+    ]
+  }
+}
