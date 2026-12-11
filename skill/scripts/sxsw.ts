@@ -6,7 +6,9 @@
  * Security manifest:
  *   Env vars read: SXSW_YEAR (default year), SXSW_DATA_DIR (data folder,
  *     default ../data), SXSW_NOW (ISO date-time used as "now", for tests)
- *   External endpoints: none (local data only)
+ *   External endpoints: none, except the `check` command, which makes two
+ *     GETs to schedule.sxsw.com (see check.ts); every other command reads
+ *     local data only
  *   Local files read: data/festivals.json, data/sxsw-<year>-schedule.json,
  *     data/sxsw-<year>-index.json
  *   Local files written: none
@@ -17,6 +19,7 @@ import { parseArgs } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkYear, formatCheck, CHECK_EXIT_CODES } from './check.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = process.env.SXSW_DATA_DIR || path.join(__dirname, '..', 'data');
@@ -802,6 +805,8 @@ Commands:
   tomorrow    Show tomorrow's events
   recommend   Highlight keynotes and featured sessions
   info        Show dataset info and key dates
+  check       Ask schedule.sxsw.com whether a year's schedule is published
+              (two GETs, no scraping; needs --year or SXSW_YEAR)
 
 Global options:
   --year <YYYY>         Festival year (default: SXSW_YEAR, else the latest year with data)
@@ -809,6 +814,10 @@ Global options:
 
 A year that is in the festival calendar but has no schedule loaded prints a
 "not loaded yet" message and exits with code 3 (JSON: {"status": "no_data"}).
+
+check exits 0 when published, 4 when not published (the schedule page is a
+404), 5 when unreachable (network error or another failure status). It is the
+only command that makes a network request.
 
 Events options:
   --date <YYYY-MM-DD>   Filter by date
@@ -829,9 +838,25 @@ Examples (2026 shown as an example year):
   sxsw.ts speakers --search "Amy Webb"
   sxsw.ts today
   sxsw.ts recommend
+  sxsw.ts check --year 2026
 `.trim();
 
-function main(): void {
+async function cmdCheck(year: string | undefined, json: boolean): Promise<void> {
+  if (!year) {
+    console.error('Error: check needs a year: --year <YYYY> or SXSW_YEAR');
+    process.exit(1);
+  }
+  if (!/^\d{4}$/.test(year)) {
+    console.error(`Error: Year must be four digits, got "${year}"`);
+    process.exit(1);
+  }
+  const result = await checkYear(year);
+  if (json) outputJson(result);
+  else console.log(formatCheck(result));
+  process.exit(CHECK_EXIT_CODES[result.state]);
+}
+
+async function main(): Promise<void> {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
@@ -854,6 +879,9 @@ function main(): void {
     console.log(USAGE);
     process.exit(0);
   }
+
+  // check needs no local data, so it runs before the data-file lookup below.
+  if (command === 'check') return cmdCheck(values.year ?? process.env.SXSW_YEAR, values.json);
 
   const handlers: Record<string, () => void> = {
     events: () => cmdEvents(values),

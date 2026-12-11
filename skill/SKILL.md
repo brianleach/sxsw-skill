@@ -10,7 +10,7 @@ metadata:
     requires:
       bins: ["node"]
       env: []
-    files: ["scripts/sxsw.ts"]
+    files: ["scripts/sxsw.ts", "scripts/check.ts"]
     install: []
 ---
 
@@ -86,6 +86,8 @@ Filters can be combined. Add `--verbose` for descriptions and speaker details. A
 
 ### Choosing the Year
 
+To ask whether a year's schedule is published yet (for example before a festival's schedule goes live), run `node scripts/sxsw.ts check --year <YYYY>`. It makes two GETs to schedule.sxsw.com and reports `published` (exit 0), `not_published` (exit 4) or `unreachable` (exit 5); add `--json` for structured output. It does not download the schedule.
+
 Every command takes `--year <YYYY>`. Without it the CLI uses `SXSW_YEAR` if set, else the latest year that has schedule data. Pass `--year` when the user names a year.
 
 ### Honest Answers
@@ -137,17 +139,18 @@ Since the user is likely in Austin during SXSW:
 | Endpoint | Data Sent | Data Received |
 |----------|-----------|---------------|
 | Web search (agent-initiated) | Search query text | Search results for schedule changes, cancellations, breaking news |
+| `schedule.sxsw.com/<year>` and `schedule.sxsw.com/api/web/<year>/events/<id>` (`check` command only) | Two GETs, no data beyond the URL | HTTP status codes only |
 
-The skill scripts themselves make no network requests — they read only local JSON data files. However, the skill instructions direct the agent to use its built-in web search as a fallback when local data is insufficient (e.g., last-minute schedule changes, queries not found in the dataset).
+Every command except `check` reads only local JSON data files and makes no network request. `check` makes the two GETs above and reads only their status codes. However, the skill instructions direct the agent to use its built-in web search as a fallback when local data is insufficient (e.g., last-minute schedule changes, queries not found in the dataset).
 
 ## Security & Privacy
 
 - No API keys or credentials required
-- No external network requests from the skill scripts
+- No external network requests from the skill scripts, except the two GETs `check` makes to schedule.sxsw.com
 - No user data collected or transmitted
 - All data is read-only from pre-scraped local JSON files
 - Source data is publicly available at schedule.sxsw.com
 
 ## Trust Statement
 
-This skill reads a pre-scraped copy of the publicly available SXSW schedule for each loaded festival year. It makes no network requests, requires no API keys, and stores no user data. The scraped data can be refreshed by running the included scraper.
+This skill reads a pre-scraped copy of the publicly available SXSW schedule for each loaded festival year. It makes no network requests (except the `check` command's two GETs to schedule.sxsw.com), requires no API keys, and stores no user data. The scraped data can be refreshed by running the included scraper.

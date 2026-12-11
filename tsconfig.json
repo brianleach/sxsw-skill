@@ -4,6 +4,7 @@
     "module": "nodenext",
     "target": "esnext",
     "moduleDetection": "force",
-    "noEmit": true
+    "noEmit": true,
+    "allowImportingTsExtensions": true
   }
 }

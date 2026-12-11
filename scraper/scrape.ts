@@ -1,194 +1,106 @@
 #!/usr/bin/env node
 
 /**
- * SXSW 2026 Schedule Scraper
+ * SXSW Schedule Scraper (any festival year in skill/data/festivals.json)
  *
- * Scrapes the SXSW 2026 schedule from schedule.sxsw.com using their
- * internal search API and public event detail endpoints.
+ * Commands:
+ *   scrape (default)  scrape the year's schedule and write the skill's data files
+ *   check             two GETs: is the year's schedule published? No scraping.
  *
- * Strategy:
- * 1. GET any page to obtain CSRF token + session cookies
- * 2. POST /2026/search to get all events (returns ~3000+ in one response)
- * 3. GET /api/web/2026/events/{id} for full details on each event
+ * Scrape steps (parsing is pure, in parse.ts):
+ *   1. GET /{year} for a CSRF token and session cookies
+ *   2. POST /{year}/search twice, models ['event'] and ['film']
+ *   3. GET /api/web/{year}/events/{id} (or /films/{id}) per hit, in batches
+ *   4. normalize, validate the shape, build the index, write atomically
  *
  * External endpoints accessed:
  *   - schedule.sxsw.com (GET pages, POST search, GET event details)
  *
- * Local files written:
- *   - skill/data/sxsw-<year>-schedule.json
- *   - skill/data/sxsw-<year>-index.json
+ * Local files read:   skill/data/festivals.json
+ * Local files written: skill/data/sxsw-<year>-schedule.json, skill/data/sxsw-<year>-index.json
+ *   (or a temp folder with --dry-run or --limit)
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { checkYear, formatCheck, CHECK_EXIT_CODES } from '../skill/scripts/check.ts';
+import {
+  BASE_URL,
+  DEFAULT_MAX_INVALID_SHARE,
+  SCRAPER_VERSION,
+  buildOutputs,
+  checkShape,
+  cookieHeader,
+  detailTargets,
+  detailUrl,
+  extractCsrf,
+  normalizeEvent,
+  parseSearchResponse,
+  type EventDetail,
+  type SearchResult,
+} from './parse.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const BASE_URL = 'https://schedule.sxsw.com';
-const YEAR = '2026';
+const DATA_DIR = path.join(__dirname, '..', 'skill', 'data');
+const CALENDAR_FILE = path.join(DATA_DIR, 'festivals.json');
 
-// One copy of the data: the scraper writes straight into the skill's data folder.
-const OUTPUT_DIR = path.join(__dirname, '..', 'skill', 'data');
-const SCHEDULE_FILE = path.join(OUTPUT_DIR, `sxsw-${YEAR}-schedule.json`);
-const INDEX_FILE = path.join(OUTPUT_DIR, `sxsw-${YEAR}-index.json`);
-const DELAY_MS = 150; // delay between detail requests
-const BATCH_SIZE = 10; // concurrent detail fetches per batch
+// Pacing floor: requests may be spaced further apart, never closer together.
+const DEFAULT_DELAY_MS = 150;
+const DEFAULT_BATCH_SIZE = 10;
 
-// ── Interfaces ─────────────────────────────────────────────────────
+const USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
-interface CSRFCredentials {
-  token: string;
-  cookies: string;
-}
+const USAGE = `
+SXSW schedule scraper ${SCRAPER_VERSION}
 
-interface SearchHitSource {
-  name?: string;
-  description?: string;
-  date?: string;
-  start_time?: string;
-  end_time?: string;
-  venue?: { id?: string; name?: string };
-  theme?: string;
-  tags?: string[];
-  format?: string;
-  event_type?: string;
-  panelists?: { name?: string; title?: string; role?: string; company?: string }[];
-  credential_types?: string[];
-  thumbnail_url?: string;
-}
+Usage:
+  node scraper/scrape.ts [scrape] --year <YYYY> [options]
+  node scraper/scrape.ts check --year <YYYY> [--json]
 
-interface SearchHit {
-  _id: string;
-  _source: SearchHitSource;
-}
+The year comes from --year, else SXSW_YEAR. Its festival dates come from
+skill/data/festivals.json; add the year there first.
 
-interface AggregationBucket {
-  key: string;
-  doc_count: number;
-}
+Scrape options:
+  --limit <n>               Fetch only the first n detail pages (a smoke run;
+                            implies --dry-run so the real data is not replaced)
+  --dry-run                 Write to a temp folder instead of skill/data/
+  --max-invalid-share <x>   Abort, writing nothing, when more than this share
+                            of events fails validation (default ${DEFAULT_MAX_INVALID_SHARE})
+  --delay-ms <n>            Delay between detail batches, at least ${DEFAULT_DELAY_MS} (default ${DEFAULT_DELAY_MS})
+  --batch-size <n>          Detail fetches per batch, at most ${DEFAULT_BATCH_SIZE} (default ${DEFAULT_BATCH_SIZE})
 
-interface Aggregation {
-  name: string;
-  buckets: AggregationBucket[];
-}
-
-interface SearchResponse {
-  hits?: SearchHit[];
-  aggregations?: Aggregation[];
-}
-
-interface EventDetailVenue {
-  name?: string;
-  address?: string;
-  id?: string;
-}
-
-interface EventDetailScreening {
-  date?: string;
-  start_time?: string;
-  end_time?: string;
-  venue?: EventDetailVenue;
-}
-
-interface EventDetailContributor {
-  name?: string;
-  title?: string;
-  role?: string;
-  company?: string;
-}
-
-interface EventDetail {
-  name?: string;
-  title?: string;
-  description?: string;
-  long_description?: string;
-  synopsis?: string;
-  venue?: EventDetailVenue;
-  track?: string;
-  tags?: string[];
-  format?: string;
-  event_type?: string;
-  experience_level?: string;
-  contributors?: EventDetailContributor[];
-  directors?: { name?: string }[];
-  screenings?: EventDetailScreening[];
-}
-
-interface Speaker {
-  name: string;
-  title: string;
-  company: string;
-}
-
-interface NormalizedEvent {
-  id: string;
-  title: string;
-  description: string;
-  date: string;
-  start_time: string;
-  end_time: string;
-  venue: string;
-  venue_address: string;
-  venue_id: string;
-  track: string;
-  tags: string[];
-  format: string;
-  event_type: string;
-  speakers: Speaker[];
-  credential_types: string[];
-  experience_level: string;
-  url: string;
-  thumbnail_url: string;
-}
-
-interface SearchIndex {
-  byDate: Record<string, string[]>;
-  byTrack: Record<string, string[]>;
-  byVenue: Record<string, string[]>;
-  byFormat: Record<string, string[]>;
-  byType: Record<string, string[]>;
-  bySpeaker: Record<string, string[]>;
-  keywords: Record<string, string[]>;
-  scraped_at?: string;
-  event_count?: number;
-  aggregations?: Record<string, { key: string; count: number }[]>;
-}
-
-// ── Helpers ──────────────────────────────────────────────────────────
-
-function sleep(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
+check exits 0 when published, 4 when not published, 5 when unreachable.
+`.trim();
 
 function log(msg: string): void {
   process.stderr.write(`[scraper] ${msg}\n`);
 }
 
-// ── Step 1: Get CSRF token and cookies ──────────────────────────────
+function fail(msg: string): never {
+  log(`Error: ${msg}`);
+  process.exit(1);
+}
 
-async function getCSRFToken(): Promise<CSRFCredentials> {
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+// ── Network (everything that turns a response into data is in parse.ts) ──
+
+async function getCsrf(year: string): Promise<{ token: string; cookies: string }> {
   log('Fetching CSRF token...');
-  const res = await fetch(`${BASE_URL}/${YEAR}`, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-    },
-  });
-  const html = await res.text();
-  const match = html.match(/csrf-token['"]\s+content=['"](.*?)['"]/);
-  if (!match) throw new Error('Could not find CSRF token in page');
-
-  const cookies = res.headers.getSetCookie?.() || [];
-  const cookieStr = cookies.map(c => c.split(';')[0]).join('; ');
-
-  log(`CSRF token: ${match[1].slice(0, 20)}...`);
-  return { token: match[1], cookies: cookieStr };
+  const res = await fetch(`${BASE_URL}/${year}`, { headers: { 'User-Agent': USER_AGENT } });
+  if (res.status === 404) throw new Error(`${BASE_URL}/${year} returned 404: the ${year} schedule is not published`);
+  const token = extractCsrf(await res.text());
+  return { token, cookies: cookieHeader(res.headers.getSetCookie?.() || []) };
 }
 
-// ── Step 2: Search for all events ───────────────────────────────────
-
-async function searchAllEvents(csrf: CSRFCredentials): Promise<SearchResponse> {
-  log('Searching for all events...');
-  const res = await fetch(`${BASE_URL}/${YEAR}/search`, {
+async function search(year: string, csrf: { token: string; cookies: string }, model: 'event' | 'film'): Promise<SearchResult> {
+  log(`Searching for all ${model}s...`);
+  const res = await fetch(`${BASE_URL}/${year}/search`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -196,298 +108,161 @@ async function searchAllEvents(csrf: CSRFCredentials): Promise<SearchResponse> {
       'X-CSRF-Token': csrf.token,
       'X-Requested-With': 'XMLHttpRequest',
       'Cookie': csrf.cookies,
-      'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      'User-Agent': USER_AGENT,
     },
-    body: JSON.stringify({
-      term: '',
-      filters: [],
-      models: ['event'],
-      hash: '',
-    }),
+    body: JSON.stringify({ term: '', filters: [], models: [model], hash: '' }),
   });
-
-  if (!res.ok) throw new Error(`Search failed: ${res.status} ${res.statusText}`);
-  const data: SearchResponse = await res.json();
-  log(`Found ${data.hits?.length || 0} events`);
-  return data;
+  if (!res.ok) throw new Error(`${model} search failed: ${res.status} ${res.statusText}`);
+  const result = parseSearchResponse(await res.json(), model);
+  log(`Found ${result.hits.length} ${model}s`);
+  return result;
 }
 
-async function searchAllFilms(csrf: CSRFCredentials): Promise<SearchResponse> {
-  log('Searching for all films...');
-  const res = await fetch(`${BASE_URL}/${YEAR}/search`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Accept': 'application/json',
-      'X-CSRF-Token': csrf.token,
-      'X-Requested-With': 'XMLHttpRequest',
-      'Cookie': csrf.cookies,
-      'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-    },
-    body: JSON.stringify({
-      term: '',
-      filters: [],
-      models: ['film'],
-      hash: '',
-    }),
-  });
-
-  if (!res.ok) throw new Error(`Film search failed: ${res.status} ${res.statusText}`);
-  const data: SearchResponse = await res.json();
-  log(`Found ${data.hits?.length || 0} films`);
-  return data;
-}
-
-// ── Step 3: Fetch individual event details ──────────────────────────
-
-async function fetchEventDetail(eventId: string, isFilm: boolean = false): Promise<EventDetail | null> {
-  // Films use a different endpoint than events
-  const type = isFilm ? 'films' : 'events';
-  const url = `${BASE_URL}/api/web/${YEAR}/${type}/${eventId}`;
-  const res = await fetch(url, {
-    headers: {
-      'Accept': 'application/json',
-      'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-    },
-  });
-  if (!res.ok) return null;
-  return res.json();
-}
-
-async function fetchDetailsBatch(
-  eventIds: string[],
-  filmIds: Set<string>,
-  onProgress: (done: number, total: number) => void,
-): Promise<Record<string, EventDetail>> {
-  const results: Record<string, EventDetail> = {};
-  for (let i = 0; i < eventIds.length; i += BATCH_SIZE) {
-    const batch = eventIds.slice(i, i + BATCH_SIZE);
-    const promises = batch.map(async (id) => {
+async function fetchDetails(
+  year: string,
+  targets: { id: string; isFilm: boolean }[],
+  batchSize: number,
+  delayMs: number,
+): Promise<{ details: Record<string, EventDetail>; failed: string[] }> {
+  const details: Record<string, EventDetail> = {};
+  const failed: string[] = [];
+  for (let i = 0; i < targets.length; i += batchSize) {
+    const batch = targets.slice(i, i + batchSize);
+    await Promise.all(batch.map(async ({ id, isFilm }) => {
       try {
-        const detail = await fetchEventDetail(id, filmIds.has(id));
-        if (detail) results[id] = detail;
+        const res = await fetch(detailUrl(year, id, isFilm), { headers: { 'Accept': 'application/json', 'User-Agent': USER_AGENT } });
+        if (!res.ok) throw new Error(`status ${res.status}`);
+        details[id] = await res.json() as EventDetail;
       } catch (err) {
+        failed.push(id);
         log(`  Warning: failed to fetch ${id}: ${(err as Error).message}`);
       }
-    });
-    await Promise.all(promises);
-    onProgress(Math.min(i + BATCH_SIZE, eventIds.length), eventIds.length);
-    if (i + BATCH_SIZE < eventIds.length) await sleep(DELAY_MS);
+    }));
+    const done = Math.min(i + batchSize, targets.length);
+    if (done % 100 === 0 || done === targets.length) log(`  Progress: ${done}/${targets.length} details fetched`);
+    if (done < targets.length) await sleep(delayMs);
   }
-  return results;
+  return { details, failed };
 }
 
-// ── Step 4: Build normalized event records ──────────────────────────
+// ── Files ───────────────────────────────────────────────────────────
 
-function normalizeEvent(hit: SearchHit, detail: EventDetail | undefined, isFilm: boolean = false): NormalizedEvent {
-  const src = hit._source;
-  const d: EventDetail = detail || {};
-
-  // Films store screening info differently — use first screening for date/venue
-  let date = src.date || '';
-  let startTime = src.start_time || '';
-  let endTime = src.end_time || '';
-  let venue = src.venue?.name || d.venue?.name || '';
-  let venueAddress = d.venue?.address || '';
-  let venueId = src.venue?.id || '';
-
-  if (isFilm && d.screenings?.length && d.screenings.length > 0) {
-    const s = d.screenings[0];
-    date = date || s.date || '';
-    startTime = startTime || s.start_time || '';
-    endTime = endTime || s.end_time || '';
-    venue = venue || s.venue?.name || '';
-    venueAddress = venueAddress || s.venue?.address || '';
-    venueId = venueId || s.venue?.id || '';
+function festivalRange(year: string): { start: string; end: string } {
+  let calendar: { years?: Record<string, { start?: string; end?: string }> };
+  try {
+    calendar = JSON.parse(fs.readFileSync(CALENDAR_FILE, 'utf8'));
+  } catch (err) {
+    fail(`could not read ${CALENDAR_FILE}: ${(err as Error).message}`);
   }
-
-  // For films, also pull directors/cast as speakers
-  const speakers: Speaker[] = (d.contributors || src.panelists || []).map(p => ({
-    name: p.name || '',
-    title: p.title || p.role || '',
-    company: p.company || '',
-  }));
-  if (isFilm && d.directors) {
-    for (const dir of d.directors) {
-      if (dir.name && !speakers.some(s => s.name === dir.name)) {
-        speakers.push({ name: dir.name, title: 'Director', company: '' });
-      }
-    }
-  }
-
-  return {
-    id: hit._id,
-    title: src.name || d.name || d.title || '',
-    description: d.description || d.long_description || d.synopsis || src.description || '',
-    date,
-    start_time: startTime,
-    end_time: endTime,
-    venue,
-    venue_address: venueAddress,
-    venue_id: venueId,
-    track: d.track || src.theme || '',
-    tags: d.tags || src.tags || [],
-    format: src.format || d.format || (isFilm ? 'Film Screening' : ''),
-    event_type: src.event_type || d.event_type || (isFilm ? 'Screening' : ''),
-    speakers,
-    credential_types: src.credential_types || [],
-    experience_level: d.experience_level || '',
-    url: `https://schedule.sxsw.com/${YEAR}/events/${hit._id}`,
-    thumbnail_url: src.thumbnail_url || '',
-  };
+  const fest = calendar.years?.[year];
+  if (!fest?.start || !fest?.end) fail(`${year} is not in ${CALENDAR_FILE}; add its festival dates first`);
+  return { start: fest.start, end: fest.end };
 }
 
-// ── Step 5: Build search index ──────────────────────────────────────
-
-function buildIndex(events: NormalizedEvent[]): SearchIndex {
-  const byDate: Record<string, string[]> = {};
-  const byTrack: Record<string, string[]> = {};
-  const byVenue: Record<string, string[]> = {};
-  const byFormat: Record<string, string[]> = {};
-  const byType: Record<string, string[]> = {};
-  const bySpeaker: Record<string, string[]> = {};
-  const keywords: Record<string, Set<string>> = {};
-
-  for (const evt of events) {
-    // By date
-    if (evt.date) {
-      (byDate[evt.date] ??= []).push(evt.id);
-    }
-
-    // By track
-    if (evt.track) {
-      (byTrack[evt.track] ??= []).push(evt.id);
-    }
-    for (const tag of evt.tags) {
-      (byTrack[tag] ??= []).push(evt.id);
-    }
-
-    // By venue
-    if (evt.venue) {
-      (byVenue[evt.venue] ??= []).push(evt.id);
-    }
-
-    // By format
-    if (evt.format) {
-      (byFormat[evt.format] ??= []).push(evt.id);
-    }
-
-    // By event type
-    if (evt.event_type) {
-      (byType[evt.event_type] ??= []).push(evt.id);
-    }
-
-    // By speaker
-    for (const spk of evt.speakers) {
-      if (spk.name) {
-        (bySpeaker[spk.name] ??= []).push(evt.id);
-      }
-    }
-
-    // Full-text keyword index (lowercased word → event IDs)
-    const text = [evt.title, evt.description, evt.track, ...evt.tags, evt.venue].join(' ').toLowerCase();
-    const words = text.match(/\b\w{3,}\b/g) || [];
-    for (const w of words) {
-      (keywords[w] ??= new Set()).add(evt.id);
-    }
-  }
-
-  // Convert sets to arrays
-  const keywordsArr: Record<string, string[]> = {};
-  for (const w of Object.keys(keywords)) {
-    keywordsArr[w] = [...keywords[w]];
-  }
-
-  return { byDate, byTrack, byVenue, byFormat, byType, bySpeaker, keywords: keywordsArr };
+// Temp file in the same folder, then rename: a reader never sees half a file.
+function writeAtomic(file: string, data: unknown): void {
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
+  fs.renameSync(tmp, file);
 }
 
-// ── Main ────────────────────────────────────────────────────────────
+// ── Commands ────────────────────────────────────────────────────────
 
-async function main(): Promise<void> {
-  fs.mkdirSync(OUTPUT_DIR, { recursive: true });
+function intOption(name: string, raw: string | undefined, fallback: number): number {
+  if (raw === undefined) return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) fail(`--${name} must be a whole number, got "${raw}"`);
+  return n;
+}
 
-  // Get CSRF credentials
-  const csrf = await getCSRFToken();
+async function cmdScrape(year: string, values: Record<string, string | boolean | undefined>): Promise<void> {
+  const limit = intOption('limit', values.limit as string | undefined, 0);
+  const delayMs = intOption('delay-ms', values['delay-ms'] as string | undefined, DEFAULT_DELAY_MS);
+  const batchSize = intOption('batch-size', values['batch-size'] as string | undefined, DEFAULT_BATCH_SIZE);
+  if (delayMs < DEFAULT_DELAY_MS) fail(`--delay-ms can only slow the scrape down: at least ${DEFAULT_DELAY_MS}`);
+  if (batchSize < 1 || batchSize > DEFAULT_BATCH_SIZE) fail(`--batch-size must be between 1 and ${DEFAULT_BATCH_SIZE}`);
+  const shareRaw = values['max-invalid-share'] as string | undefined;
+  const maxInvalidShare = shareRaw === undefined ? DEFAULT_MAX_INVALID_SHARE : Number(shareRaw);
+  if (!(maxInvalidShare >= 0 && maxInvalidShare <= 1)) fail(`--max-invalid-share must be between 0 and 1, got "${shareRaw}"`);
+  const dryRun = Boolean(values['dry-run']) || limit > 0;
 
-  // Search for all events and films
-  const [eventData, filmData] = await Promise.all([
-    searchAllEvents(csrf),
-    searchAllFilms(csrf),
-  ]);
+  const range = festivalRange(year);
+  log(`Scraping SXSW ${year} (festival ${range.start} to ${range.end})${limit > 0 ? `, first ${limit} detail pages` : ''}`);
 
-  const allHits = [...(eventData.hits || []), ...(filmData.hits || [])];
-  log(`Total hits to process: ${allHits.length}`);
+  const csrf = await getCsrf(year);
+  const [eventData, filmData] = await Promise.all([search(year, csrf, 'event'), search(year, csrf, 'film')]);
 
-  // Extract event IDs for detail fetching
-  const eventIds = allHits.map(h => h._id);
-  const filmIdSet = new Set((filmData.hits || []).map(h => h._id));
-  log(`Film IDs: ${filmIdSet.size}`);
+  const targets = detailTargets(eventData, filmData, limit);
+  const hits = [...eventData.hits.map(h => ({ hit: h, isFilm: false })), ...filmData.hits.map(h => ({ hit: h, isFilm: true }))]
+    .slice(0, targets.length);
+  log(`Fetching ${targets.length} detail pages (batches of ${batchSize}, ${delayMs} ms apart)...`);
+  const { details, failed } = await fetchDetails(year, targets, batchSize, delayMs);
 
-  // Fetch details for all events
-  log('Fetching event details...');
-  const details = await fetchDetailsBatch(eventIds, filmIdSet, (done, total) => {
-    if (done % 100 === 0 || done === total) {
-      log(`  Progress: ${done}/${total} details fetched`);
-    }
-  });
-
-  // Normalize events
-  log('Normalizing event records...');
-  const events = allHits.map(hit => normalizeEvent(hit, details[hit._id], filmIdSet.has(hit._id)));
-
-  // Sort by date and start time
-  events.sort((a, b) => {
-    const dateCompare = a.date.localeCompare(b.date);
-    if (dateCompare !== 0) return dateCompare;
-    return a.start_time.localeCompare(b.start_time);
-  });
-
-  // Write schedule
-  const schedule = {
-    scraped_at: new Date().toISOString(),
-    event_count: events.length,
-    date_range: {
-      start: '2026-03-12',
-      end: '2026-03-18',
-    },
-    events,
-  };
-
-  fs.writeFileSync(SCHEDULE_FILE, JSON.stringify(schedule, null, 2));
-  log(`Wrote ${events.length} events to ${SCHEDULE_FILE}`);
-
-  // Build and write index
-  log('Building search index...');
-  const index: SearchIndex = buildIndex(events);
-  index.scraped_at = schedule.scraped_at;
-  index.event_count = schedule.event_count;
-
-  // Add aggregation metadata from search response
-  if (eventData.aggregations) {
-    index.aggregations = {};
-    for (const agg of eventData.aggregations) {
-      index.aggregations[agg.name] = agg.buckets.map(b => ({
-        key: b.key,
-        count: b.doc_count,
-      }));
-    }
+  const events = hits.map(({ hit, isFilm }) => normalizeEvent(year, hit, details[hit._id], isFilm));
+  const shape = checkShape(events, maxInvalidShare);
+  log(`Validated ${shape.total} events: ${shape.invalid.length} invalid, ${shape.undated} undated (kept)`);
+  if (failed.length > 0) log(`Detail fetches failed for ${failed.length} of ${targets.length}; those events use search fields only`);
+  if (!shape.ok) {
+    for (const bad of shape.invalid.slice(0, 10)) log(`  ${bad.id || '(no id)'}: ${bad.reason}`);
+    fail(
+      `${(shape.invalidShare * 100).toFixed(1)}% of events failed validation, over the ${(maxInvalidShare * 100).toFixed(1)}% limit. ` +
+      'The response shape may have changed. Nothing was written.',
+    );
   }
 
-  fs.writeFileSync(INDEX_FILE, JSON.stringify(index, null, 2));
-  log(`Wrote index to ${INDEX_FILE}`);
+  const { schedule, index } = buildOutputs(events, range, eventData.aggregations, new Date().toISOString());
+  const outDir = dryRun ? fs.mkdtempSync(path.join(os.tmpdir(), `sxsw-${year}-`)) : DATA_DIR;
+  const scheduleFile = path.join(outDir, `sxsw-${year}-schedule.json`);
+  const indexFile = path.join(outDir, `sxsw-${year}-index.json`);
+  writeAtomic(scheduleFile, schedule);
+  writeAtomic(indexFile, index);
 
-  // Summary
   log('');
   log('=== Scrape Summary ===');
-  log(`Events: ${events.length}`);
+  log(`Events: ${schedule.event_count} (${shape.undated} undated)`);
   log(`Dates: ${Object.keys(index.byDate).length}`);
   log(`Tracks: ${Object.keys(index.byTrack).length}`);
   log(`Venues: ${Object.keys(index.byVenue).length}`);
-  log(`Formats: ${Object.keys(index.byFormat).length}`);
   log(`Speakers: ${Object.keys(index.bySpeaker).length}`);
-  log(`Keywords: ${Object.keys(index.keywords).length}`);
-  log(`Detail fetch success rate: ${Object.keys(details).length}/${eventIds.length}`);
-  log('');
+  log(`Detail fetch success: ${targets.length - failed.length}/${targets.length}`);
+  log(`Wrote ${scheduleFile}`);
+  log(`Wrote ${indexFile}${dryRun ? ' (dry run: skill/data/ untouched)' : ''}`);
+}
+
+async function main(): Promise<void> {
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    options: {
+      year: { type: 'string' },
+      json: { type: 'boolean', default: false },
+      limit: { type: 'string' },
+      'dry-run': { type: 'boolean', default: false },
+      'max-invalid-share': { type: 'string' },
+      'delay-ms': { type: 'string' },
+      'batch-size': { type: 'string' },
+      help: { type: 'boolean', short: 'h', default: false },
+    },
+  });
+
+  if (values.help) {
+    console.log(USAGE);
+    return;
+  }
+
+  const command = positionals[0] ?? 'scrape';
+  if (command !== 'scrape' && command !== 'check') fail(`unknown command "${command}"; run with --help`);
+
+  const year = values.year ?? process.env.SXSW_YEAR;
+  if (!year) fail('a year is required: --year <YYYY> or SXSW_YEAR');
+  if (!/^\d{4}$/.test(year)) fail(`year must be four digits, got "${year}"`);
+
+  if (command === 'check') {
+    const result = await checkYear(year);
+    console.log(values.json ? JSON.stringify(result, null, 2) : formatCheck(result));
+    process.exitCode = CHECK_EXIT_CODES[result.state];
+    return;
+  }
+  await cmdScrape(year, values);
 }
 
 main().catch(err => {
