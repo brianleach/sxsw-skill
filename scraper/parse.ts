@@ -169,8 +169,8 @@ export function detailTargets(events: SearchResult, films: SearchResult, limit =
   return limit > 0 ? all.slice(0, limit) : all;
 }
 
-export function detailUrl(year: string, id: string, isFilm: boolean): string {
-  return `${BASE_URL}/api/web/${year}/${isFilm ? 'films' : 'events'}/${id}`;
+export function detailUrl(year: string, id: string, isFilm: boolean, base: string = BASE_URL): string {
+  return `${base}/api/web/${year}/${isFilm ? 'films' : 'events'}/${id}`;
 }
 
 // ── Step 3: normalize ───────────────────────────────────────────────

@@ -10,4 +10,4 @@ Never paste secrets into issues, pull requests or discussions: no API keys, toke
 
 ## Scope
 
-The skill reads bundled JSON files and makes no network request, except the `check` command's two GETs to schedule.sxsw.com and the scraper, which fetches the public schedule. Reports about those requests, the bundled data, or the instructions in `skill/SKILL.md` are all in scope.
+The skill reads bundled JSON files and makes no network request, except the `check` command's two GETs to schedule.sxsw.com, and the `refresh` command and the scraper, which fetch the public schedule. `SXSW_BASE_URL` points those at another host; tests and `npm run demo` use it for a local stub. Reports about those requests, the bundled data, or the instructions in `skill/SKILL.md` are all in scope.

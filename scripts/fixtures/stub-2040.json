@@ -1,0 +1,130 @@
+{
+  "note": "An invented festival year for the local stub schedule host. Every event, venue and person here is made up.",
+  "calendar": {
+    "start": "2040-03-10",
+    "end": "2040-03-14",
+    "time_zone": "America/Chicago",
+    "status": "confirmed",
+    "city": "Example City"
+  },
+  "events": [
+    {
+      "_id": "PP4000001",
+      "_source": {
+        "name": "Opening Keynote: The Example Future",
+        "date": "2040-03-10", "start_time": "2040-03-10T15:00:00Z", "end_time": "2040-03-10T16:00:00Z",
+        "venue": { "id": "V1", "name": "Ballroom A" },
+        "theme": "Tech", "format": "Keynote", "event_type": "Session",
+        "credential_types": ["innovation", "platinum"]
+      }
+    },
+    {
+      "_id": "PP4000002",
+      "_source": {
+        "name": "Panel: Example Topics in Practice",
+        "date": "2040-03-11", "start_time": "2040-03-11T17:00:00Z", "end_time": "2040-03-11T18:00:00Z",
+        "venue": { "id": "V2", "name": "Room 5" },
+        "theme": "Design", "format": "Panel", "event_type": "Session",
+        "credential_types": ["innovation"]
+      }
+    },
+    {
+      "_id": "PP4000003",
+      "_source": {
+        "name": "Workshop: Building Example Things",
+        "date": "2040-03-11", "start_time": "2040-03-11T20:00:00Z", "end_time": "2040-03-11T21:30:00Z",
+        "venue": { "id": "V3", "name": "Room 9" },
+        "theme": "Tech", "format": "Workshop", "event_type": "Session",
+        "credential_types": ["innovation"]
+      }
+    },
+    {
+      "_id": "MS4000004",
+      "_source": {
+        "name": "Example Band Showcase",
+        "date": "2040-03-12", "start_time": "2040-03-13T02:00:00Z", "end_time": "2040-03-13T02:40:00Z",
+        "venue": { "id": "V4", "name": "Example Hall" },
+        "theme": "Music", "format": "Showcase", "event_type": "Showcase",
+        "credential_types": ["music", "platinum"]
+      }
+    }
+  ],
+  "films": [
+    {
+      "_id": "400005",
+      "_source": { "name": "Example Documentary", "theme": "Film", "credential_types": ["filmtv"] }
+    }
+  ],
+  "details": {
+    "PP4000001": {
+      "description": "A placeholder keynote for the stub host.",
+      "track": "Tech",
+      "venue": { "id": "V1", "name": "Ballroom A", "address": "1 Example Street" },
+      "tags": [{ "id": 1, "name": "Future" }],
+      "contributors": [{ "name": "Speaker One", "title": "Founder", "company": "Example Co" }]
+    },
+    "PP4000002": {
+      "description": "A placeholder panel for the stub host.",
+      "track": "Design",
+      "venue": { "id": "V2", "name": "Room 5", "address": "2 Example Street" },
+      "tags": [{ "id": 2, "name": "Practice" }],
+      "contributors": [{ "name": "Speaker Two", "company": "Example Lab" }, { "name": "Speaker Three", "role": "Moderator" }]
+    },
+    "PP4000003": {
+      "description": "A placeholder workshop that the stub later cancels.",
+      "track": "Tech",
+      "venue": { "id": "V3", "name": "Room 9", "address": "3 Example Street" },
+      "tags": [],
+      "contributors": [{ "name": "Speaker Four", "company": "Example Works" }]
+    },
+    "MS4000004": {
+      "description": "A placeholder showcase.",
+      "venue": { "id": "V4", "name": "Example Hall", "address": "4 Example Street" },
+      "tags": [{ "id": 3, "name": "Indie" }],
+      "contributors": []
+    },
+    "400005": {
+      "title": "Example Documentary",
+      "synopsis": "A placeholder film whose screening is announced late.",
+      "tags": [{ "id": 4, "name": "Documentary" }],
+      "directors": [{ "name": "Director One" }],
+      "screenings": []
+    }
+  },
+  "mutation": {
+    "remove": ["PP4000003"],
+    "move": {
+      "PP4000002": {
+        "date": "2040-03-12", "start_time": "2040-03-12T19:00:00Z", "end_time": "2040-03-12T20:00:00Z",
+        "venue": { "id": "V5", "name": "Room 7" }
+      }
+    },
+    "add": {
+      "hit": {
+        "_id": "PP4000006",
+        "_source": {
+          "name": "Added Session: A Late Example",
+          "date": "2040-03-12", "start_time": "2040-03-12T22:00:00Z", "end_time": "2040-03-12T23:00:00Z",
+          "venue": { "id": "V1", "name": "Ballroom A" },
+          "theme": "Tech", "format": "Featured Session", "event_type": "Session",
+          "credential_types": ["innovation"]
+        }
+      },
+      "detail": {
+        "description": "A placeholder session added during the festival.",
+        "track": "Tech",
+        "venue": { "id": "V1", "name": "Ballroom A", "address": "1 Example Street" },
+        "tags": [],
+        "contributors": [{ "name": "Speaker Five", "company": "Example Co" }]
+      }
+    },
+    "screenings": {
+      "400005": [
+        {
+          "date": "2040-03-13", "start_time": "2040-03-13T20:00:00Z", "end_time": "2040-03-13T21:30:00Z",
+          "venue": { "id": "V6", "name": "Example Theater", "address": "6 Example Street" }
+        }
+      ]
+    }
+  }
+}

@@ -127,7 +127,7 @@ git clone https://github.com/brianleach/sxsw-skill.git
 claude --plugin-dir ./sxsw-skill
 ```
 
-That loads the plugin for one session, with the skill listed as `sxsw:sxsw-skill`. The skill runs its CLI as `node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts`, so it works from any working directory, and the CLI finds its data next to itself (or in `SXSW_DATA_DIR` when that is set). To check the layout, run `claude plugin validate ./sxsw-skill`.
+That loads the plugin for one session, with the skill listed as `sxsw:sxsw-skill`. The skill runs its CLI as `node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts`, so it works from any working directory, and the CLI finds its data next to itself, reading `SXSW_DATA_DIR` (else `CLAUDE_PLUGIN_DATA`) first when that is set; `refresh` writes there, so in the plugin refreshed data survives updates. To check the layout, run `claude plugin validate ./sxsw-skill`.
 
 ---
 
@@ -173,6 +173,16 @@ cd scraper
 
 The scraper writes straight into `skill/data/`, the one copy the skill reads.
 
+**During the festival:** refresh one year in place and see what moved:
+```bash
+node skill/scripts/sxsw.ts refresh --year 2026   # one search pass, then the detail pages, paced
+node skill/scripts/sxsw.ts changes --year 2026   # added, removed, rescheduled, newly dated, by day
+```
+
+`refresh` writes to `SXSW_DATA_DIR` (else `CLAUDE_PLUGIN_DATA`, else `skill/data/`) and keeps the data it replaces as `sxsw-<year>.prev.json`. Every answer states the data's age, and during the festival data older than 24 hours says to refresh or check the web.
+
+**Demo:** `npm run demo` runs the CLI from a temporary folder against a local stub of the schedule host (no request leaves the machine): `info` from the bundled data, `check` on an unpublished year, two refreshes of an invented year with a change report between them, the data age, and the plugin.json check.
+
 ---
 
 ## Troubleshooting
@@ -191,14 +201,14 @@ The scraper writes straight into `skill/data/`, the one copy the skill reads.
 
 ### Data seems outdated
 
-**Solution:** Check the data freshness timestamp in any command output. To refresh, run the scraper:
+**Solution:** Every command prints the data's scrape time and age. To refresh one year, run `node skill/scripts/sxsw.ts refresh --year <YYYY>`, then `changes --year <YYYY>` to see what moved; for a full scrape, run the scraper:
 ```bash
 cd scraper && ./scrape.sh
 ```
 
 ### Film screenings missing dates
 
-**Solution:** Some film screening times are announced closer to the festival. Re-scrape as the event approaches for the latest schedule.
+**Solution:** Some film screening times are announced closer to the festival. Run `refresh` as the event approaches; `changes` lists them as newly dated.
 
 ---
 

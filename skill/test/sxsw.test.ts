@@ -67,7 +67,8 @@ test('a calendar year without data says so and exits 3', () => {
   assert.equal(text.code, 3);
   assert.equal(
     text.out.trim(),
-    'The SXSW 2041 schedule is not loaded yet (festival March 9-13, 2041, dates announced). Showing nothing for 2041; use --year 2040 for 2040.',
+    'The SXSW 2041 schedule is not loaded yet (festival March 9-13, 2041, dates announced). Showing nothing for 2041; use --year 2040 for 2040.\n' +
+      'To load it: run "sxsw.ts check --year 2041", and once it says published, "sxsw.ts refresh --year 2041".',
   );
   assert.doesNotMatch(text.out, /No events found/);
 
@@ -124,17 +125,24 @@ test('info counts match the fixture and the calendar', () => {
   assert.match(text.out, /SXSW 2040 runs March 10-14 in Example City/);
 });
 
-// The bundled 2026 data must answer exactly as it did before the CLI became year-agnostic.
+// The bundled 2026 data must answer exactly as it did before the CLI became
+// year-agnostic, apart from the data age lines and field added since.
 test('2026 events --date 2026-03-14 matches the pre-change output', () => {
-  const text = run(['events', '--date', '2026-03-14'], {}, null);
+  const env = { SXSW_NOW: '2026-12-01T12:00:00Z' };
+  const text = run(['events', '--date', '2026-03-14'], env, null);
   assert.equal(text.code, 0);
+  assert.match(text.out, /^Data age: 278 days$/m);
+  const withoutAge = text.out.split('\n').filter(line => !line.startsWith('Data age: ')).join('\n');
   assert.equal(
-    createHash('sha256').update(text.out).digest('hex'),
+    createHash('sha256').update(withoutAge).digest('hex'),
     '733c2b26f24767997c47ff30417a1e9ecd4f382e365d874e373b0447ee325ce7',
   );
-  const asJson = run(['events', '--date', '2026-03-14', '--json'], {}, null);
+  const asJson = run(['events', '--date', '2026-03-14', '--json'], env, null);
+  const parsed = JSON.parse(asJson.out);
+  assert.equal(parsed.data_age.stale, false);
+  delete parsed.data_age;
   assert.equal(
-    createHash('sha256').update(asJson.out).digest('hex'),
+    createHash('sha256').update(JSON.stringify(parsed, null, 2) + '\n').digest('hex'),
     '99ec2d3612eeb4a4a8abcc425b1c56e406549501659e1876041a46c82e1a1d4e',
   );
 });
