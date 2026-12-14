@@ -1,4 +1,4 @@
-# :guitar: SXSW Schedule: OpenClaw Skill
+# :guitar: SXSW Schedule: OpenClaw Skill and Claude Code Plugin
 
 > **Your personal guide to SXSW.** Search thousands of events, find speakers, browse music showcases, film screenings, and keynotes for the March conference and festivals in Austin, TX, for any festival year whose schedule is loaded.
 
@@ -115,6 +115,19 @@ Every command takes `--year <YYYY>`; without it the CLI uses `SXSW_YEAR`, else t
 ## Key Dates Reference
 
 Festival dates, key dates and venue notes live per year in `skill/data/festivals.json`. `sxsw.ts info` prints them for the selected year.
+
+---
+
+## Installation as a Claude Code plugin
+
+The repository root is a Claude Code plugin named `sxsw` (`.claude-plugin/plugin.json`), whose skill is the same `skill/` folder ClawHub installs. From a local checkout:
+
+```bash
+git clone https://github.com/brianleach/sxsw-skill.git
+claude --plugin-dir ./sxsw-skill
+```
+
+That loads the plugin for one session, with the skill listed as `sxsw:sxsw-skill`. The skill runs its CLI as `node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts`, so it works from any working directory, and the CLI finds its data next to itself (or in `SXSW_DATA_DIR` when that is set). To check the layout, run `claude plugin validate ./sxsw-skill`.
 
 ---
 

@@ -1,6 +1,6 @@
 {
   "name": "sxsw-skill",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "SXSW schedule lookup, event search, speaker info, and recommendations for the conference and festivals in Austin, TX.",
   "main": "scripts/sxsw.ts",
   "type": "module",

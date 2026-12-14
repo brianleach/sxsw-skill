@@ -16,7 +16,7 @@ metadata:
 
 # SXSW Schedule Skill
 
-SXSW schedule lookup, event search, speaker info, and recommendations for the March conference and festivals in Austin, TX. Each festival year is its own dataset; `node scripts/sxsw.ts info` names the loaded year, its dates, and when the data was scraped.
+SXSW schedule lookup, event search, speaker info, and recommendations for the March conference and festivals in Austin, TX. Each festival year is its own dataset; `node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts info` names the loaded year, its dates, and when the data was scraped.
 
 ## When to Use
 
@@ -37,7 +37,7 @@ The skill uses a **local-first** approach with a pre-scraped schedule dataset:
 | `data/festivals.json` | Local JSON | Festival calendar: dates, time zone, key dates, and notes per year |
 | `data/sxsw-<year>-schedule.json` | Local JSON | Complete schedule for one festival year |
 | `data/sxsw-<year>-index.json` | Local JSON | Search index (by date, track, venue, format, speaker, keyword) |
-| Web search | Live | Supplemental — for schedule changes, cancellations, breaking news |
+| Web search | Live | Supplemental, for schedule changes, cancellations, breaking news |
 
 ### When to Use Web Search
 
@@ -52,41 +52,41 @@ Supplement the local dataset with web search when:
 ### Quick Start
 
 ```bash
-node scripts/sxsw.ts info           # dataset overview
-node scripts/sxsw.ts today          # today's events
-node scripts/sxsw.ts recommend      # keynotes & featured sessions
+node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts info           # dataset overview
+node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts today          # today's events
+node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts recommend      # keynotes & featured sessions
 ```
 
 ### Script Usage
 
-The CLI at `scripts/sxsw.ts` supports these commands:
+The CLI at `scripts/sxsw.ts` supports these commands. `${CLAUDE_SKILL_DIR}` is the folder holding this SKILL.md, so the commands work from any working directory. If your agent does not fill in `${CLAUDE_SKILL_DIR}`, run the same commands from this skill's folder as `node scripts/sxsw.ts ...`.
 
 ```bash
 # List/filter events (dates are examples from 2026)
-node scripts/sxsw.ts events --date 2026-03-14
-node scripts/sxsw.ts events --track "AI"
-node scripts/sxsw.ts events --venue "JW Marriott"
-node scripts/sxsw.ts events --format "keynote"
-node scripts/sxsw.ts events --search "machine learning"
-node scripts/sxsw.ts events --search "climate" --date 2026-03-15 --verbose
+node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts events --date 2026-03-14
+node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts events --track "AI"
+node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts events --venue "JW Marriott"
+node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts events --format "keynote"
+node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts events --search "machine learning"
+node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts events --search "climate" --date 2026-03-15 --verbose
 
 # Speaker search
-node scripts/sxsw.ts speakers --search "Amy Webb"
+node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts speakers --search "Amy Webb"
 
 # Browse
-node scripts/sxsw.ts venues
-node scripts/sxsw.ts tracks
-node scripts/sxsw.ts today
-node scripts/sxsw.ts tomorrow
-node scripts/sxsw.ts recommend
-node scripts/sxsw.ts info
+node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts venues
+node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts tracks
+node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts today
+node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts tomorrow
+node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts recommend
+node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts info
 ```
 
 Filters can be combined. Add `--verbose` for descriptions and speaker details. Add `--limit N` to cap results.
 
 ### Choosing the Year
 
-To ask whether a year's schedule is published yet (for example before a festival's schedule goes live), run `node scripts/sxsw.ts check --year <YYYY>`. It makes two GETs to schedule.sxsw.com and reports `published` (exit 0), `not_published` (exit 4) or `unreachable` (exit 5); add `--json` for structured output. It does not download the schedule.
+To ask whether a year's schedule is published yet (for example before a festival's schedule goes live), run `node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts check --year <YYYY>`. It makes two GETs to schedule.sxsw.com and reports `published` (exit 0), `not_published` (exit 4) or `unreachable` (exit 5); add `--json` for structured output. It does not download the schedule.
 
 Every command takes `--year <YYYY>`. Without it the CLI uses `SXSW_YEAR` if set, else the latest year that has schedule data. Pass `--year` when the user names a year.
 
@@ -94,11 +94,11 @@ Every command takes `--year <YYYY>`. Without it the CLI uses `SXSW_YEAR` if set,
 
 - A year listed in `data/festivals.json` without schedule data prints "The SXSW <year> schedule is not loaded yet ..." and exits with code 3 (`--json`: `{"status": "no_data", ...}`). Tell the user the schedule is not loaded; never say there are no events. Web search can cover what is announced so far.
 - `today` and `tomorrow` outside the festival window say how many days until or since the festival (`--json`: `{"status": "outside_festival", ...}`) and name a later calendar year whose schedule is not loaded yet.
-- Every answer carries the data's scrape date (`scraped_at`). Mention it when the data may be stale.
+- Every answer carries the data's scrape date (`scraped_at`). When the data may be stale, say so and give that date; an empty result from stale or missing data means the schedule is not known, not that nothing is on.
 
 ## Key Dates Reference
 
-`node scripts/sxsw.ts info` prints the selected year's festival dates, key dates, and venue notes from `data/festivals.json`.
+`node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts info` prints the selected year's festival dates, key dates, and venue notes from `data/festivals.json`.
 
 ## Tips for Users
 
@@ -122,11 +122,11 @@ Every command takes `--year <YYYY>`. Without it the CLI uses `SXSW_YEAR` if set,
 
 Since the user is likely in Austin during SXSW:
 - Convention Center is at 500 E Cesar Chavez St (renamed from Convention Center Blvd)
-- JW Marriott, Hilton, Fairmont are the main hotel venues — all walkable downtown
+- JW Marriott, Hilton, Fairmont are the main hotel venues, all walkable downtown
 - Music showcases cluster on 6th Street, Red River Cultural District, and Rainey Street
 - CapMetro is free during SXSW (Red Line rail + buses)
-- Use the capmetro-skill for transit info
-- Rideshare pickup/dropoff zones shift during SXSW — check sxsw.com/attend for maps
+- For directions or transit, use a transit tool if one is available.
+- Rideshare pickup/dropoff zones shift during SXSW, so check sxsw.com/attend for maps
 
 ## Error Handling
 

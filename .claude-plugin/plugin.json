@@ -1,0 +1,14 @@
+{
+  "name": "sxsw",
+  "version": "1.1.0",
+  "description": "SXSW schedule lookup, event search, speaker info, and recommendations for the March conference and festivals in Austin, TX, for any festival year whose schedule is loaded.",
+  "author": {
+    "name": "Brian Leach",
+    "url": "https://github.com/brianleach"
+  },
+  "homepage": "https://github.com/brianleach/sxsw-skill",
+  "repository": "https://github.com/brianleach/sxsw-skill",
+  "license": "MIT",
+  "keywords": ["sxsw", "austin", "conference", "schedule", "events", "music", "film", "tech"],
+  "skills": ["./skill"]
+}
