@@ -168,7 +168,7 @@ The bundled dataset includes the SXSW schedule scraped from the official site, o
 **Want to refresh the data?** Run the included scraper:
 ```bash
 cd scraper
-./scrape.sh
+./scrape.sh 2027              # runs check, then the scrape
 ```
 
 The scraper writes straight into `skill/data/`, the one copy the skill reads.
@@ -203,7 +203,7 @@ node skill/scripts/sxsw.ts changes --year 2026   # added, removed, rescheduled, 
 
 **Solution:** Every command prints the data's scrape time and age. To refresh one year, run `node skill/scripts/sxsw.ts refresh --year <YYYY>`, then `changes --year <YYYY>` to see what moved; for a full scrape, run the scraper:
 ```bash
-cd scraper && ./scrape.sh
+cd scraper && ./scrape.sh <YYYY>
 ```
 
 ### Film screenings missing dates
