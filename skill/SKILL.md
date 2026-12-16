@@ -10,7 +10,7 @@ metadata:
     requires:
       bins: ["node"]
       env: []
-    files: ["scripts/sxsw.ts", "scripts/check.ts"]
+    files: ["scripts/sxsw.ts", "scripts/check.ts", "scripts/freshness.ts", "scripts/changes.ts"]
     install: []
 ---
 
@@ -37,6 +37,7 @@ The skill uses a **local-first** approach with a pre-scraped schedule dataset:
 | `data/festivals.json` | Local JSON | Festival calendar: dates, time zone, key dates, and notes per year |
 | `data/sxsw-<year>-schedule.json` | Local JSON | Complete schedule for one festival year |
 | `data/sxsw-<year>-index.json` | Local JSON | Search index (by date, track, venue, format, speaker, keyword) |
+| User data folder | Local JSON | Data `refresh` wrote (see Festival Week), read before the bundled `data/` |
 | Web search | Live | Supplemental, for schedule changes, cancellations, breaking news |
 
 ### When to Use Web Search
@@ -45,7 +46,7 @@ Supplement the local dataset with web search when:
 - User asks about schedule changes, cancellations, or last-minute additions
 - User asks about news, announcements, or breaking SXSW info
 - The query isn't found in the local dataset
-- The event date is within 48 hours (things change last minute at SXSW)
+- The event date is within 48 hours and the data is more than a day old (things change last minute at SXSW)
 
 ## Implementation
 
@@ -96,6 +97,20 @@ Every command takes `--year <YYYY>`. Without it the CLI uses `SXSW_YEAR` if set,
 - `today` and `tomorrow` outside the festival window say how many days until or since the festival (`--json`: `{"status": "outside_festival", ...}`) and name a later calendar year whose schedule is not loaded yet.
 - Every answer carries the data's scrape date (`scraped_at`). When the data may be stale, say so and give that date; an empty result from stale or missing data means the schedule is not known, not that nothing is on.
 
+## Festival Week: Freshness and Changes
+
+Every answer prints `Data freshness: scraped <time>` and a `Data age:` line (`--json`: `scraped_at` and `data_age`). During the festival window, data older than 24 hours adds a note (`data_age.stale: true`, `data_age.note`): tell the user how old the data is, and before they go to an event, either refresh or confirm it with a web search. `info` lists the age of every loaded year.
+
+```bash
+node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts refresh --year 2026   # fetch the year again
+node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts changes --year 2026   # what moved since the last refresh
+```
+
+- When the user asks what changed, or plans a day during the festival, run `changes --year <YYYY>` first. It lists events added, removed (likely cancelled), rescheduled (date, time or venue moved) and newly dated, grouped by day. Before any refresh it says there is nothing to compare yet.
+- `refresh` makes network requests to schedule.sxsw.com (one search pass, then the event detail pages, paced as the scraper is), so run it only when the user wants current data. It keeps the data it replaces as `sxsw-<year>.prev.json` for `changes`. A refresh of an unpublished year says so and exits 4.
+- Data folder: the CLI reads `SXSW_DATA_DIR` (else `CLAUDE_PLUGIN_DATA`) before the bundled `data/`, and `refresh` writes there. In the Claude Code plugin, prefix every command with `SXSW_DATA_DIR="${CLAUDE_PLUGIN_DATA}"` so refreshed data survives plugin updates and every command reads it. Elsewhere, leave it out and `refresh` updates the bundled `data/`.
+- A year with no data in either folder says how to load it: `check --year <YYYY>`, then `refresh --year <YYYY>` once it says published.
+
 ## Key Dates Reference
 
 `node ${CLAUDE_SKILL_DIR}/scripts/sxsw.ts info` prints the selected year's festival dates, key dates, and venue notes from `data/festivals.json`.
@@ -140,17 +155,18 @@ Since the user is likely in Austin during SXSW:
 |----------|-----------|---------------|
 | Web search (agent-initiated) | Search query text | Search results for schedule changes, cancellations, breaking news |
 | `schedule.sxsw.com/<year>` and `schedule.sxsw.com/api/web/<year>/events/<id>` (`check` command only) | Two GETs, no data beyond the URL | HTTP status codes only |
+| `schedule.sxsw.com/<year>`, `/<year>/search` and `/api/web/<year>/events/<id>` or `/films/<id>` (`refresh` command only) | A GET for a session token, two search POSTs with an empty query, then one GET per event | The public schedule |
 
-Every command except `check` reads only local JSON data files and makes no network request. `check` makes the two GETs above and reads only their status codes. However, the skill instructions direct the agent to use its built-in web search as a fallback when local data is insufficient (e.g., last-minute schedule changes, queries not found in the dataset).
+Every command except `check` and `refresh` reads only local JSON data files and makes no network request. `check` makes the two GETs above and reads only their status codes; `refresh` fetches the public schedule as the scraper does. However, the skill instructions direct the agent to use its built-in web search as a fallback when local data is insufficient (e.g., last-minute schedule changes, queries not found in the dataset).
 
 ## Security & Privacy
 
 - No API keys or credentials required
-- No external network requests from the skill scripts, except the two GETs `check` makes to schedule.sxsw.com
+- No external network requests from the skill scripts, except the two GETs `check` makes and the schedule fetch `refresh` makes, both to schedule.sxsw.com
 - No user data collected or transmitted
-- All data is read-only from pre-scraped local JSON files
+- Data is read from local JSON files; only `refresh` writes, into the data folder
 - Source data is publicly available at schedule.sxsw.com
 
 ## Trust Statement
 
-This skill reads a pre-scraped copy of the publicly available SXSW schedule for each loaded festival year. It makes no network requests (except the `check` command's two GETs to schedule.sxsw.com), requires no API keys, and stores no user data. The scraped data can be refreshed by running the included scraper.
+This skill reads a pre-scraped copy of the publicly available SXSW schedule for each loaded festival year. It makes no network requests (except `check` and `refresh`, both to schedule.sxsw.com), requires no API keys, and stores no user data. The scraped data can be refreshed with `refresh` or the included scraper.

@@ -10,6 +10,15 @@
 
 export const SCHEDULE_HOST = 'https://schedule.sxsw.com';
 
+// SXSW_BASE_URL points check, refresh and the scraper at another host (a local
+// stub in tests and the demo); unset, they use the real schedule host.
+export function scheduleHost(): string {
+  const override = process.env.SXSW_BASE_URL;
+  if (!override) return SCHEDULE_HOST;
+  if (!/^https?:\/\/[^/]+/.test(override)) throw new Error(`SXSW_BASE_URL must be an http(s) URL, got "${override}"`);
+  return override.replace(/\/+$/, '');
+}
+
 // A 2026 event id. Its detail path in another year shows whether the detail
 // API answers for that year at all; the schedule page alone decides the state.
 export const DEFAULT_PROBE_ID = 'PP1150698';
@@ -72,18 +81,22 @@ function stayedOnYear(result: ProbeResult, year: string): boolean {
 
 export async function checkYear(
   year: string,
-  { fetchImpl = fetch as FetchLike, probeId = DEFAULT_PROBE_ID }: { fetchImpl?: FetchLike; probeId?: string } = {},
+  {
+    fetchImpl = fetch as FetchLike,
+    probeId = DEFAULT_PROBE_ID,
+    host = SCHEDULE_HOST,
+  }: { fetchImpl?: FetchLike; probeId?: string; host?: string } = {},
 ): Promise<CheckResult> {
   if (!/^\d{4}$/.test(year)) throw new Error(`Year must be four digits, got "${year}"`);
 
-  const schedule = await probe(fetchImpl, `${SCHEDULE_HOST}/${year}`, 'text/html');
+  const schedule = await probe(fetchImpl, `${host}/${year}`, 'text/html');
 
   if (schedule.status === null) {
     // The host itself did not answer, so the detail GET would not either.
     return { year, state: 'unreachable', reason: `network error: ${schedule.error}`, schedule, detail: null };
   }
 
-  const detail = await probe(fetchImpl, `${SCHEDULE_HOST}/api/web/${year}/events/${probeId}`, 'application/json');
+  const detail = await probe(fetchImpl, `${host}/api/web/${year}/events/${probeId}`, 'application/json');
 
   if (schedule.status === 404) {
     return { year, state: 'not_published', reason: 'schedule page returned 404', schedule, detail };
@@ -101,7 +114,7 @@ export function formatCheck(r: CheckResult): string {
   const headline: Record<CheckState, string> = {
     published: `The SXSW ${r.year} schedule is published.`,
     not_published: `The SXSW ${r.year} schedule is not published yet.`,
-    unreachable: `Could not tell whether the SXSW ${r.year} schedule is published: schedule.sxsw.com was unreachable.`,
+    unreachable: `Could not tell whether the SXSW ${r.year} schedule is published: ${new URL(r.schedule.url).host} was unreachable.`,
   };
   const status = (p: ProbeResult) => (p.status === null ? `no answer (${p.error})` : String(p.status));
   const lines = [headline[r.state], `  state:         ${r.state} (${r.reason})`, `  schedule page: ${status(r.schedule)}  ${r.schedule.url}`];

@@ -14,7 +14,8 @@
  *   4. normalize, validate the shape, build the index, write atomically
  *
  * External endpoints accessed:
- *   - schedule.sxsw.com (GET pages, POST search, GET event details)
+ *   - schedule.sxsw.com (GET pages, POST search, GET event details), or the
+ *     host SXSW_BASE_URL names (a local stub in tests and the demo)
  *
  * Local files read:   skill/data/festivals.json
  * Local files written: skill/data/sxsw-<year>-schedule.json, skill/data/sxsw-<year>-index.json
@@ -26,32 +27,20 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { checkYear, formatCheck, CHECK_EXIT_CODES } from '../skill/scripts/check.ts';
+import { checkYear, formatCheck, scheduleHost, CHECK_EXIT_CODES } from '../skill/scripts/check.ts';
 import {
-  BASE_URL,
   DEFAULT_MAX_INVALID_SHARE,
   SCRAPER_VERSION,
   buildOutputs,
   checkShape,
-  cookieHeader,
   detailTargets,
-  detailUrl,
-  extractCsrf,
   normalizeEvent,
-  parseSearchResponse,
-  type EventDetail,
-  type SearchResult,
 } from './parse.ts';
+import { DEFAULT_BATCH_SIZE, DEFAULT_DELAY_MS, checkPacing, fetchDetails, getCsrf, log, search } from './net.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.join(__dirname, '..', 'skill', 'data');
 const CALENDAR_FILE = path.join(DATA_DIR, 'festivals.json');
-
-// Pacing floor: requests may be spaced further apart, never closer together.
-const DEFAULT_DELAY_MS = 150;
-const DEFAULT_BATCH_SIZE = 10;
-
-const USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
 const USAGE = `
 SXSW schedule scraper ${SCRAPER_VERSION}
@@ -61,7 +50,8 @@ Usage:
   node scraper/scrape.ts check --year <YYYY> [--json]
 
 The year comes from --year, else SXSW_YEAR. Its festival dates come from
-skill/data/festivals.json; add the year there first.
+skill/data/festivals.json; add the year there first. SXSW_BASE_URL points
+both commands at another host (a local stub); unset, they use the real one.
 
 Scrape options:
   --limit <n>               Fetch only the first n detail pages (a smoke run;
@@ -72,77 +62,15 @@ Scrape options:
   --delay-ms <n>            Delay between detail batches, at least ${DEFAULT_DELAY_MS} (default ${DEFAULT_DELAY_MS})
   --batch-size <n>          Detail fetches per batch, at most ${DEFAULT_BATCH_SIZE} (default ${DEFAULT_BATCH_SIZE})
 
+To refresh a year already on disk and report what changed, use the skill CLI:
+skill/scripts/sxsw.ts refresh --year <YYYY>, then changes --year <YYYY>.
+
 check exits 0 when published, 4 when not published, 5 when unreachable.
 `.trim();
-
-function log(msg: string): void {
-  process.stderr.write(`[scraper] ${msg}\n`);
-}
 
 function fail(msg: string): never {
   log(`Error: ${msg}`);
   process.exit(1);
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
-
-// ── Network (everything that turns a response into data is in parse.ts) ──
-
-async function getCsrf(year: string): Promise<{ token: string; cookies: string }> {
-  log('Fetching CSRF token...');
-  const res = await fetch(`${BASE_URL}/${year}`, { headers: { 'User-Agent': USER_AGENT } });
-  if (res.status === 404) throw new Error(`${BASE_URL}/${year} returned 404: the ${year} schedule is not published`);
-  const token = extractCsrf(await res.text());
-  return { token, cookies: cookieHeader(res.headers.getSetCookie?.() || []) };
-}
-
-async function search(year: string, csrf: { token: string; cookies: string }, model: 'event' | 'film'): Promise<SearchResult> {
-  log(`Searching for all ${model}s...`);
-  const res = await fetch(`${BASE_URL}/${year}/search`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Accept': 'application/json',
-      'X-CSRF-Token': csrf.token,
-      'X-Requested-With': 'XMLHttpRequest',
-      'Cookie': csrf.cookies,
-      'User-Agent': USER_AGENT,
-    },
-    body: JSON.stringify({ term: '', filters: [], models: [model], hash: '' }),
-  });
-  if (!res.ok) throw new Error(`${model} search failed: ${res.status} ${res.statusText}`);
-  const result = parseSearchResponse(await res.json(), model);
-  log(`Found ${result.hits.length} ${model}s`);
-  return result;
-}
-
-async function fetchDetails(
-  year: string,
-  targets: { id: string; isFilm: boolean }[],
-  batchSize: number,
-  delayMs: number,
-): Promise<{ details: Record<string, EventDetail>; failed: string[] }> {
-  const details: Record<string, EventDetail> = {};
-  const failed: string[] = [];
-  for (let i = 0; i < targets.length; i += batchSize) {
-    const batch = targets.slice(i, i + batchSize);
-    await Promise.all(batch.map(async ({ id, isFilm }) => {
-      try {
-        const res = await fetch(detailUrl(year, id, isFilm), { headers: { 'Accept': 'application/json', 'User-Agent': USER_AGENT } });
-        if (!res.ok) throw new Error(`status ${res.status}`);
-        details[id] = await res.json() as EventDetail;
-      } catch (err) {
-        failed.push(id);
-        log(`  Warning: failed to fetch ${id}: ${(err as Error).message}`);
-      }
-    }));
-    const done = Math.min(i + batchSize, targets.length);
-    if (done % 100 === 0 || done === targets.length) log(`  Progress: ${done}/${targets.length} details fetched`);
-    if (done < targets.length) await sleep(delayMs);
-  }
-  return { details, failed };
 }
 
 // ── Files ───────────────────────────────────────────────────────────
@@ -179,8 +107,11 @@ async function cmdScrape(year: string, values: Record<string, string | boolean |
   const limit = intOption('limit', values.limit as string | undefined, 0);
   const delayMs = intOption('delay-ms', values['delay-ms'] as string | undefined, DEFAULT_DELAY_MS);
   const batchSize = intOption('batch-size', values['batch-size'] as string | undefined, DEFAULT_BATCH_SIZE);
-  if (delayMs < DEFAULT_DELAY_MS) fail(`--delay-ms can only slow the scrape down: at least ${DEFAULT_DELAY_MS}`);
-  if (batchSize < 1 || batchSize > DEFAULT_BATCH_SIZE) fail(`--batch-size must be between 1 and ${DEFAULT_BATCH_SIZE}`);
+  try {
+    checkPacing(delayMs, batchSize);
+  } catch (err) {
+    fail((err as Error).message);
+  }
   const shareRaw = values['max-invalid-share'] as string | undefined;
   const maxInvalidShare = shareRaw === undefined ? DEFAULT_MAX_INVALID_SHARE : Number(shareRaw);
   if (!(maxInvalidShare >= 0 && maxInvalidShare <= 1)) fail(`--max-invalid-share must be between 0 and 1, got "${shareRaw}"`);
@@ -189,14 +120,15 @@ async function cmdScrape(year: string, values: Record<string, string | boolean |
   const range = festivalRange(year);
   log(`Scraping SXSW ${year} (festival ${range.start} to ${range.end})${limit > 0 ? `, first ${limit} detail pages` : ''}`);
 
-  const csrf = await getCsrf(year);
-  const [eventData, filmData] = await Promise.all([search(year, csrf, 'event'), search(year, csrf, 'film')]);
+  const base = scheduleHost();
+  const csrf = await getCsrf(base, year);
+  const [eventData, filmData] = await Promise.all([search(base, year, csrf, 'event'), search(base, year, csrf, 'film')]);
 
   const targets = detailTargets(eventData, filmData, limit);
   const hits = [...eventData.hits.map(h => ({ hit: h, isFilm: false })), ...filmData.hits.map(h => ({ hit: h, isFilm: true }))]
     .slice(0, targets.length);
   log(`Fetching ${targets.length} detail pages (batches of ${batchSize}, ${delayMs} ms apart)...`);
-  const { details, failed } = await fetchDetails(year, targets, batchSize, delayMs);
+  const { details, failed } = await fetchDetails(base, year, targets, batchSize, delayMs);
 
   const events = hits.map(({ hit, isFilm }) => normalizeEvent(year, hit, details[hit._id], isFilm));
   const shape = checkShape(events, maxInvalidShare);
@@ -257,7 +189,7 @@ async function main(): Promise<void> {
   if (!/^\d{4}$/.test(year)) fail(`year must be four digits, got "${year}"`);
 
   if (command === 'check') {
-    const result = await checkYear(year);
+    const result = await checkYear(year, { host: scheduleHost() });
     console.log(values.json ? JSON.stringify(result, null, 2) : formatCheck(result));
     process.exitCode = CHECK_EXIT_CODES[result.state];
     return;

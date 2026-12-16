@@ -4,14 +4,18 @@
  * SXSW Schedule CLI (any festival year with data loaded)
  *
  * Security manifest:
- *   Env vars read: SXSW_YEAR (default year), SXSW_DATA_DIR (data folder,
- *     default ../data), SXSW_NOW (ISO date-time used as "now", for tests)
- *   External endpoints: none, except the `check` command, which makes two
- *     GETs to schedule.sxsw.com (see check.ts); every other command reads
- *     local data only
- *   Local files read: data/festivals.json, data/sxsw-<year>-schedule.json,
- *     data/sxsw-<year>-index.json
- *   Local files written: none
+ *   Env vars read: SXSW_YEAR (default year), SXSW_DATA_DIR (user data folder,
+ *     read before the bundled ../data; else CLAUDE_PLUGIN_DATA when set),
+ *     SXSW_BASE_URL (schedule host for check and refresh, for a local stub),
+ *     SXSW_NOW (ISO date-time used as "now", for tests and the demo)
+ *   External endpoints: none, except `check` (two GETs to schedule.sxsw.com,
+ *     see check.ts) and `refresh` (the scraper's search POSTs and detail GETs,
+ *     see ../../scraper/refresh.ts); every other command reads local data only
+ *   Local files read: festivals.json, sxsw-<year>-schedule.json,
+ *     sxsw-<year>-index.json and sxsw-<year>.prev.json, in the user data folder
+ *     first, then the bundled data/
+ *   Local files written: by `refresh` only: the year's schedule, index and
+ *     .prev.json in the user data folder (the bundled data/ when none is set)
  *   User input: CLI arguments only (sanitized via parseArgs)
  */
 
@@ -19,12 +23,25 @@ import { parseArgs } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkYear, formatCheck, CHECK_EXIT_CODES } from './check.ts';
+import { checkYear, formatCheck, scheduleHost, CHECK_EXIT_CODES } from './check.ts';
+import { ageLines, dataAge, type DataAge } from './freshness.ts';
+import { countByKind, diffSchedules, groupByDay, type Change, type Slot } from './changes.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = process.env.SXSW_DATA_DIR || path.join(__dirname, '..', 'data');
-const CALENDAR_FILE = path.join(DATA_DIR, 'festivals.json');
+const BUNDLED_DIR = path.join(__dirname, '..', 'data');
 const DEFAULT_TIME_ZONE = 'America/Chicago';
+
+// The user data folder: refreshed data lives here and is read before the
+// bundled copy. In the plugin it is CLAUDE_PLUGIN_DATA, which survives updates.
+function userDataDir(): string | undefined {
+  return process.env.SXSW_DATA_DIR || process.env.CLAUDE_PLUGIN_DATA || undefined;
+}
+
+// Folders to read, in order: the user data folder, then the bundled data.
+function dataDirs(): string[] {
+  const user = userDataDir();
+  return user && path.resolve(user) !== path.resolve(BUNDLED_DIR) ? [user, BUNDLED_DIR] : [BUNDLED_DIR];
+}
 
 // Exit code for "this year is known but its schedule is not loaded".
 const EXIT_NO_DATA = 3;
@@ -144,25 +161,53 @@ function loadIndex(): SearchIndex {
   return _index!;
 }
 
+let _calendar: Record<string, Festival> | null = null;
+
+// The bundled calendar, with any years the user data folder's festivals.json adds or overrides.
 function loadCalendar(): Record<string, Festival> {
-  if (!fs.existsSync(CALENDAR_FILE)) return {};
-  const parsed = JSON.parse(fs.readFileSync(CALENDAR_FILE, 'utf8'));
-  return parsed.years ?? {};
+  if (!_calendar) {
+    _calendar = {};
+    for (const dir of [...dataDirs()].reverse()) {
+      const file = path.join(dir, 'festivals.json');
+      if (fs.existsSync(file)) Object.assign(_calendar, JSON.parse(fs.readFileSync(file, 'utf8')).years ?? {});
+    }
+  }
+  return _calendar;
 }
 
 function yearsWithData(): string[] {
-  if (!fs.existsSync(DATA_DIR)) return [];
-  return fs.readdirSync(DATA_DIR)
-    .map(f => /^sxsw-(\d{4})-schedule\.json$/.exec(f)?.[1])
-    .filter((y): y is string => Boolean(y))
-    .sort();
+  const years = new Set<string>();
+  for (const dir of dataDirs()) {
+    if (!fs.existsSync(dir)) continue;
+    for (const f of fs.readdirSync(dir)) {
+      const y = /^sxsw-(\d{4})-schedule\.json$/.exec(f)?.[1];
+      if (y) years.add(y);
+    }
+  }
+  return [...years].sort();
+}
+
+// The first folder holding the year's schedule, or null.
+function yearDir(year: string): string | null {
+  return dataDirs().find(dir => fs.existsSync(path.join(dir, `sxsw-${year}-schedule.json`))) ?? null;
 }
 
 function dataFiles(year: string): { schedule: string; index: string } {
+  const dir = yearDir(year) ?? dataDirs()[0];
   return {
-    schedule: path.join(DATA_DIR, `sxsw-${year}-schedule.json`),
-    index: path.join(DATA_DIR, `sxsw-${year}-index.json`),
+    schedule: path.join(dir, `sxsw-${year}-schedule.json`),
+    index: path.join(dir, `sxsw-${year}-index.json`),
   };
+}
+
+// scraped_at sits at the top of a schedule file; read the head before parsing all of it.
+function scrapedAtOf(file: string): string {
+  const fd = fs.openSync(file, 'r');
+  const head = Buffer.alloc(512);
+  fs.readSync(fd, head, 0, head.length, 0);
+  fs.closeSync(fd);
+  const m = /"scraped_at":\s*"([^"]+)"/.exec(head.toString('utf8'));
+  return m ? m[1] : JSON.parse(fs.readFileSync(file, 'utf8')).scraped_at;
 }
 
 // The selected year's festival window: the calendar entry, else the data's own range.
@@ -171,6 +216,17 @@ function festivalWindow(): Festival {
   if (fest) return fest;
   const { date_range } = loadSchedule();
   return { start: date_range.start, end: date_range.end };
+}
+
+// The data's age against the selected year's festival window.
+function freshness(scrapedAt: string, year: string = YEAR): DataAge {
+  const fest = year === YEAR ? festivalWindow() : loadCalendar()[year];
+  return dataAge(scrapedAt, now(), fest ?? { start: '', end: '' }, year);
+}
+
+function printFreshness(scrapedAt: string): void {
+  console.log(`Data freshness: scraped ${scrapedAt}`);
+  for (const line of ageLines(freshness(scrapedAt))) console.log(line);
 }
 
 function getEventsMap(): Map<string, SXSWEvent> {
@@ -298,6 +354,7 @@ function printEvents(events: SXSWEvent[], { title, verbose = false, limit = 0, j
     outputJson({
       title: title || `SXSW ${YEAR} Events`,
       scraped_at: schedule.scraped_at,
+      data_age: freshness(schedule.scraped_at),
       total_matching: events.length,
       showing: display.length,
       events: display.map(e => ({
@@ -321,7 +378,7 @@ function printEvents(events: SXSWEvent[], { title, verbose = false, limit = 0, j
   }
 
   if (title) console.log(`\n${title}`);
-  console.log(`Data freshness: scraped ${schedule.scraped_at}`);
+  printFreshness(schedule.scraped_at);
 
   if (events.length === 0) {
     console.log('\n  No events found.');
@@ -486,9 +543,11 @@ function cmdSpeakers(opts: EventFilterOptions): void {
 
     if (matchedSpeakers.length === 0) {
       if (opts.json) {
-        outputJson({ query: opts.search, speakers: [], events: [] });
+        const scrapedAt = loadSchedule().scraped_at;
+        outputJson({ query: opts.search, scraped_at: scrapedAt, data_age: freshness(scrapedAt), speakers: [], events: [] });
       } else {
         console.log(`\nNo speakers found matching "${opts.search}"`);
+        printFreshness(loadSchedule().scraped_at);
       }
       return;
     }
@@ -497,6 +556,8 @@ function cmdSpeakers(opts: EventFilterOptions): void {
       const events = resolveIds([...matchedIds]);
       outputJson({
         query: opts.search,
+        scraped_at: loadSchedule().scraped_at,
+        data_age: freshness(loadSchedule().scraped_at),
         speakers: matchedSpeakers.map(name => ({
           name,
           session_count: index.bySpeaker[name].length,
@@ -527,6 +588,7 @@ function cmdSpeakers(opts: EventFilterOptions): void {
       const display = limit > 0 ? speakers.slice(0, limit) : speakers;
       outputJson({
         scraped_at: loadSchedule().scraped_at,
+        data_age: freshness(loadSchedule().scraped_at),
         total: speakers.length,
         showing: display.length,
         speakers: display.map(([name, ids]) => ({ name, session_count: ids.length })),
@@ -535,7 +597,8 @@ function cmdSpeakers(opts: EventFilterOptions): void {
     }
 
     console.log(`\nSXSW ${YEAR} Speakers (${speakers.length} total)`);
-    console.log(`Data freshness: scraped ${loadSchedule().scraped_at}\n`);
+    printFreshness(loadSchedule().scraped_at);
+    console.log();
     console.log('Top speakers by session count:');
     for (const [name, ids] of speakers.slice(0, 50)) {
       console.log(`  ${name} — ${ids.length} session(s)`);
@@ -554,6 +617,7 @@ function cmdVenues(opts: EventFilterOptions = {}): void {
   if (opts.json) {
     outputJson({
       scraped_at: loadSchedule().scraped_at,
+      data_age: freshness(loadSchedule().scraped_at),
       total: venues.length,
       venues: venues.map(([name, ids]) => ({ name, event_count: ids.length })),
     });
@@ -561,7 +625,8 @@ function cmdVenues(opts: EventFilterOptions = {}): void {
   }
 
   console.log(`\nSXSW ${YEAR} Venues (${venues.length} total)`);
-  console.log(`Data freshness: scraped ${loadSchedule().scraped_at}\n`);
+  printFreshness(loadSchedule().scraped_at);
+  console.log();
   for (const [venue, ids] of venues) {
     console.log(`  ${venue} — ${ids.length} event(s)`);
   }
@@ -572,11 +637,12 @@ function cmdTracks(opts: EventFilterOptions = {}): void {
 
   if (index.aggregations?.theme) {
     if (opts.json) {
-      outputJson({ scraped_at: loadSchedule().scraped_at, tracks: index.aggregations.theme });
+      outputJson({ scraped_at: loadSchedule().scraped_at, data_age: freshness(loadSchedule().scraped_at), tracks: index.aggregations.theme });
       return;
     }
     console.log(`\nSXSW ${YEAR} Tracks`);
-    console.log(`Data freshness: scraped ${loadSchedule().scraped_at}\n`);
+    printFreshness(loadSchedule().scraped_at);
+    console.log();
     for (const t of index.aggregations.theme) {
       console.log(`  ${t.key} — ${t.count} event(s)`);
     }
@@ -588,6 +654,7 @@ function cmdTracks(opts: EventFilterOptions = {}): void {
     if (opts.json) {
       outputJson({
         scraped_at: loadSchedule().scraped_at,
+        data_age: freshness(loadSchedule().scraped_at),
         total: tracks.length,
         tracks: tracks.map(([name, ids]) => ({ name, event_count: ids.length })),
       });
@@ -595,7 +662,8 @@ function cmdTracks(opts: EventFilterOptions = {}): void {
     }
 
     console.log(`\nSXSW ${YEAR} Tracks & Tags (${tracks.length} shown)`);
-    console.log(`Data freshness: scraped ${loadSchedule().scraped_at}\n`);
+    printFreshness(loadSchedule().scraped_at);
+    console.log();
     for (const [track, ids] of tracks) {
       console.log(`  ${track} — ${ids.length} event(s)`);
     }
@@ -641,6 +709,7 @@ function cmdDay(label: 'Today' | 'Tomorrow', opts: EventFilterOptions = {}): voi
       message,
       ...(next ? { next_year_without_data: Number(next) } : {}),
       scraped_at: schedule.scraped_at,
+      data_age: freshness(schedule.scraped_at),
       events: [],
     });
     return;
@@ -650,7 +719,7 @@ function cmdDay(label: 'Today' | 'Tomorrow', opts: EventFilterOptions = {}): voi
   console.log(message);
   if (nextNote) console.log(nextNote);
   console.log(`No SXSW ${YEAR} events on this date.`);
-  console.log(`Data freshness: scraped ${schedule.scraped_at}`);
+  printFreshness(schedule.scraped_at);
 }
 
 function cmdRecommend(opts: EventFilterOptions = {}): void {
@@ -673,6 +742,7 @@ function cmdRecommend(opts: EventFilterOptions = {}): void {
     const result: Record<string, unknown> = {
       title: `SXSW ${YEAR} Must-See Events (Keynotes, Featured Sessions, Fireside Chats)`,
       scraped_at: schedule.scraped_at,
+      data_age: freshness(schedule.scraped_at),
       total: featured.length,
       events: featured.map(e => ({
         id: e.id, title: e.title, date: e.date,
@@ -713,12 +783,18 @@ function cmdInfo(opts: EventFilterOptions = {}): void {
   }));
 
   const fest = festivalWindow();
+  const byYear = yearsWithData().map(year => {
+    const dir = yearDir(year)!;
+    const scrapedAt = scrapedAtOf(path.join(dir, `sxsw-${year}-schedule.json`));
+    return { year: Number(year), scraped_at: scrapedAt, data_age: freshness(scrapedAt, year), source: dir === BUNDLED_DIR ? 'bundled' : 'user', dir };
+  });
 
   if (opts.json) {
     outputJson({
       year: Number(YEAR),
       festival: fest,
       scraped_at: schedule.scraped_at,
+      data_age: freshness(schedule.scraped_at),
       event_count: schedule.event_count,
       date_range: schedule.date_range,
       counts: {
@@ -730,12 +806,14 @@ function cmdInfo(opts: EventFilterOptions = {}): void {
         keywords: Object.keys(index.keywords).length,
       },
       events_by_date: dateBreakdown,
+      data_by_year: byYear,
     });
     return;
   }
 
   console.log(`\nSXSW ${YEAR} Dataset Info`);
   console.log(`  Scraped at: ${schedule.scraped_at}`);
+  for (const line of ageLines(freshness(schedule.scraped_at))) console.log(`  ${line}`);
   console.log(`  Total events: ${schedule.event_count}`);
   console.log(`  Date range: ${schedule.date_range.start} to ${schedule.date_range.end}`);
   console.log(`  Dates: ${Object.keys(index.byDate).length}`);
@@ -762,6 +840,11 @@ function cmdInfo(opts: EventFilterOptions = {}): void {
   for (const note of fest.notes ?? []) {
     console.log(`  ${note}`);
   }
+
+  console.log('\nData by year:');
+  for (const y of byYear) {
+    console.log(`  ${y.year}: scraped ${y.scraped_at}, ${y.data_age.age} old (${y.source} data${y.source === 'user' ? `, ${y.dir}` : ''})`);
+  }
 }
 
 // A year with no schedule file: say so plainly, never "No events found".
@@ -773,6 +856,7 @@ function noData(opts: EventFilterOptions, calendar: Record<string, Festival>): n
     : 'not in the festival calendar';
   const tail = latest ? `; use --year ${latest} for ${latest}` : '';
   const message = `The SXSW ${YEAR} schedule is not loaded yet (${when}). Showing nothing for ${YEAR}${tail}.`;
+  const nextStep = `To load it: run "sxsw.ts check --year ${YEAR}", and once it says published, "sxsw.ts refresh --year ${YEAR}".`;
 
   if (opts.json) {
     outputJson({
@@ -781,11 +865,142 @@ function noData(opts: EventFilterOptions, calendar: Record<string, Festival>): n
       festival: fest ? { start: fest.start, end: fest.end, status: fest.status } : null,
       latest_year_with_data: latest ? Number(latest) : null,
       message,
+      next_step: nextStep,
     });
   } else {
     console.log(message);
+    console.log(nextStep);
   }
   process.exit(EXIT_NO_DATA);
+}
+
+function fmtSlot(sl: Slot): string {
+  const time = sl.start_time ? fmtTime(sl.start_time) : 'time TBD';
+  const day = sl.date ? fmtDate(sl.date) : 'date TBD';
+  return `${day} ${time}${sl.venue ? ` @ ${sl.venue}` : ''}`;
+}
+
+const KIND_LABEL: Record<Change['kind'], string> = {
+  added: 'ADDED',
+  removed: 'REMOVED (likely cancelled)',
+  rescheduled: 'RESCHEDULED',
+  newly_dated: 'NEWLY DATED',
+};
+
+// Current data against the copy the last refresh kept as sxsw-<year>.prev.json.
+function cmdChanges(opts: EventFilterOptions = {}): void {
+  const schedule = loadSchedule();
+  const prevFile = path.join(path.dirname(SCHEDULE_FILE), `sxsw-${YEAR}.prev.json`);
+  if (!fs.existsSync(prevFile)) {
+    const message = `No earlier copy of the SXSW ${YEAR} data to compare with. ` +
+      `"sxsw.ts refresh --year ${YEAR}" keeps the data it replaces; run changes after a refresh.`;
+    if (opts.json) {
+      outputJson({ status: 'no_previous', year: Number(YEAR), scraped_at: schedule.scraped_at, data_age: freshness(schedule.scraped_at), message });
+    } else {
+      console.log(message);
+      printFreshness(schedule.scraped_at);
+    }
+    return;
+  }
+  const previous: Schedule = JSON.parse(fs.readFileSync(prevFile, 'utf8'));
+  const changes = diffSchedules(previous, schedule);
+  const counts = countByKind(changes);
+  const days = groupByDay(changes);
+
+  if (opts.json) {
+    outputJson({
+      year: Number(YEAR),
+      scraped_at: schedule.scraped_at,
+      data_age: freshness(schedule.scraped_at),
+      previous_scraped_at: previous.scraped_at,
+      counts,
+      days: days.map(d => ({ date: d.date || null, changes: d.changes })),
+    });
+    return;
+  }
+
+  console.log(`\nSXSW ${YEAR} schedule changes`);
+  console.log(`  Previous data: scraped ${previous.scraped_at}`);
+  console.log(`  Current data:  scraped ${schedule.scraped_at}`);
+  console.log(`  ${counts.added} added, ${counts.removed} removed (likely cancelled), ${counts.rescheduled} rescheduled, ${counts.newly_dated} newly dated`);
+  printFreshness(schedule.scraped_at);
+  if (changes.length === 0) {
+    console.log('\n  No changes.');
+    return;
+  }
+  for (const day of days) {
+    console.log(`\n--- ${day.date ? `${fmtDate(day.date)} (${day.date})` : 'Date TBD'} ---`);
+    for (const c of day.changes) {
+      console.log(`  ${KIND_LABEL[c.kind]}: ${c.title}`);
+      if (c.before && c.after) console.log(`    was ${fmtSlot(c.before)}, now ${fmtSlot(c.after)}`);
+      else console.log(`    ${fmtSlot((c.after ?? c.before)!)}`);
+      console.log(`    ${c.url}`);
+    }
+  }
+}
+
+// Re-fetch the year from the schedule host into the user data folder. The
+// fetching lives in the scraper (../../scraper/refresh.ts), loaded only here,
+// so every other command works from a skill folder copied on its own.
+async function cmdRefresh(year: string, values: Record<string, string | boolean | undefined>): Promise<void> {
+  let refresh: typeof import('../../scraper/refresh.ts');
+  try {
+    refresh = await import('../../scraper/refresh.ts');
+  } catch {
+    console.error('Error: refresh needs the scraper/ folder next to skill/ (a repository checkout or the Claude Code plugin).');
+    process.exit(1);
+  }
+  const whole = (name: string): number | undefined => {
+    const raw = values[name] as string | undefined;
+    if (raw === undefined) return undefined;
+    if (!/^\d+$/.test(raw)) {
+      console.error(`Error: --${name} must be a whole number, got "${raw}"`);
+      process.exit(1);
+    }
+    return Number(raw);
+  };
+  YEAR = year;
+  ({ schedule: SCHEDULE_FILE, index: INDEX_FILE } = dataFiles(year));
+  const readDir = yearDir(year);
+  const fest = loadCalendar()[year];
+  const range = fest ?? (readDir ? loadSchedule().date_range : undefined);
+  if (!range) {
+    console.error(`Error: ${year} is not in the festival calendar and has no data; add its dates to festivals.json first.`);
+    process.exit(1);
+  }
+  const writeDir = userDataDir() ?? BUNDLED_DIR;
+  let result: Awaited<ReturnType<typeof refresh.refreshYear>>;
+  try {
+    result = await refresh.refreshYear({
+      year, base: scheduleHost(), readDir, writeDir, range: { start: range.start, end: range.end }, now: now(),
+      limit: whole('limit'), delayMs: whole('delay-ms'), batchSize: whole('batch-size'),
+    });
+  } catch (err) {
+    if (err instanceof refresh.NotPublishedError) {
+      const message = `The SXSW ${year} schedule is not published yet, so there is nothing to refresh.`;
+      if (values.json) outputJson({ status: 'not_published', year: Number(year), message });
+      else console.log(message);
+      process.exit(CHECK_EXIT_CODES.not_published);
+    }
+    throw err;
+  }
+  const age = dataAge(result.scraped_at, now(), fest ?? range, year);
+
+  if (values.json) {
+    outputJson({ status: 'refreshed', ...result, data_age: age });
+    return;
+  }
+  console.log(`\nRefreshed SXSW ${year}: ${result.event_count} events (${result.undated} undated)`);
+  if (result.mode === 'known_ids') {
+    console.log(`  Search was unavailable (${result.search_error}): refreshed the known ids only, so additions and cancellations are not visible.`);
+  }
+  console.log(`  Detail pages fetched: ${result.details_fetched}${result.details_failed ? `, ${result.details_failed} failed (kept as before)` : ''}`);
+  console.log(`  Previous data: ${result.previous_scraped_at ? `scraped ${result.previous_scraped_at}, kept as ${result.files.previous}` : 'none'}`);
+  console.log(`  Wrote ${result.files.schedule}`);
+  console.log(`  Wrote ${result.files.index}`);
+  console.log(`Data freshness: scraped ${result.scraped_at}`);
+  for (const line of ageLines(age)) console.log(line);
+  if (result.previous_scraped_at) console.log(`Run "sxsw.ts changes --year ${year}" to see what changed.`);
 }
 
 // ── CLI entry point ─────────────────────────────────────────────────
@@ -804,9 +1019,13 @@ Commands:
   today       Show today's events
   tomorrow    Show tomorrow's events
   recommend   Highlight keynotes and featured sessions
-  info        Show dataset info and key dates
+  info        Show dataset info, key dates and the data age of every year
+  changes     What changed since the last refresh: added, removed (likely
+              cancelled), rescheduled and newly dated events, by day
   check       Ask schedule.sxsw.com whether a year's schedule is published
               (two GETs, no scraping; needs --year or SXSW_YEAR)
+  refresh     Fetch a year's schedule again into the user data folder,
+              keeping the copy it replaces for changes (needs --year)
 
 Global options:
   --year <YYYY>         Festival year (default: SXSW_YEAR, else the latest year with data)
@@ -816,8 +1035,19 @@ A year that is in the festival calendar but has no schedule loaded prints a
 "not loaded yet" message and exits with code 3 (JSON: {"status": "no_data"}).
 
 check exits 0 when published, 4 when not published (the schedule page is a
-404), 5 when unreachable (network error or another failure status). It is the
-only command that makes a network request.
+404), 5 when unreachable (network error or another failure status). check and
+refresh are the only commands that make network requests.
+
+Every answer states when its data was scraped and how old it is; during the
+festival, data older than 24 hours adds a note to refresh or check the web.
+
+Data folders: SXSW_DATA_DIR (else CLAUDE_PLUGIN_DATA) is read first and is
+where refresh writes; the bundled data/ is read after it.
+
+Refresh options:
+  --limit <n>           Fetch at most n detail pages (others keep their fields)
+  --delay-ms <n>        Delay between detail batches, at least 150
+  --batch-size <n>      Detail fetches per batch, at most 10
 
 Events options:
   --date <YYYY-MM-DD>   Filter by date
@@ -839,6 +1069,8 @@ Examples (2026 shown as an example year):
   sxsw.ts today
   sxsw.ts recommend
   sxsw.ts check --year 2026
+  sxsw.ts refresh --year 2026
+  sxsw.ts changes --year 2026
 `.trim();
 
 async function cmdCheck(year: string | undefined, json: boolean): Promise<void> {
@@ -850,7 +1082,7 @@ async function cmdCheck(year: string | undefined, json: boolean): Promise<void> 
     console.error(`Error: Year must be four digits, got "${year}"`);
     process.exit(1);
   }
-  const result = await checkYear(year);
+  const result = await checkYear(year, { host: scheduleHost() });
   if (json) outputJson(result);
   else console.log(formatCheck(result));
   process.exit(CHECK_EXIT_CODES[result.state]);
@@ -869,6 +1101,8 @@ async function main(): Promise<void> {
       verbose: { type: 'boolean', default: false },
       limit: { type: 'string' },
       json: { type: 'boolean', default: false },
+      'delay-ms': { type: 'string' },
+      'batch-size': { type: 'string' },
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
@@ -882,6 +1116,14 @@ async function main(): Promise<void> {
 
   // check needs no local data, so it runs before the data-file lookup below.
   if (command === 'check') return cmdCheck(values.year ?? process.env.SXSW_YEAR, values.json);
+  if (command === 'refresh') {
+    const year = values.year ?? process.env.SXSW_YEAR;
+    if (!year || !/^\d{4}$/.test(year)) {
+      console.error('Error: refresh needs a four-digit year: --year <YYYY> or SXSW_YEAR');
+      process.exit(1);
+    }
+    return cmdRefresh(year, values);
+  }
 
   const handlers: Record<string, () => void> = {
     events: () => cmdEvents(values),
@@ -892,6 +1134,7 @@ async function main(): Promise<void> {
     tomorrow: () => cmdDay('Tomorrow', values),
     recommend: () => cmdRecommend(values),
     info: () => cmdInfo(values),
+    changes: () => cmdChanges(values),
   };
 
   const handler = handlers[command];
@@ -903,7 +1146,7 @@ async function main(): Promise<void> {
 
   const year = values.year ?? process.env.SXSW_YEAR ?? yearsWithData().at(-1);
   if (!year) {
-    console.error(`Error: No schedule data found in ${DATA_DIR}`);
+    console.error(`Error: No schedule data found in ${dataDirs().join(' or ')}`);
     console.error('Run the scraper first to generate schedule data.');
     process.exit(EXIT_NO_DATA);
   }

@@ -55,6 +55,10 @@ The scraper writes straight into the skill's data folder, so the repository keep
 
 Both files include a `scraped_at` timestamp and the `scraper_version` that wrote them.
 
+## Refreshing a year in place
+
+`node skill/scripts/sxsw.ts refresh --year <YYYY>` uses this folder's `net.ts` and `refresh.ts`: one search pass for the current list (falling back to the known ids when search fails), then the detail pages with the same pacing and `--limit`, writing atomically to the data folder and keeping the replaced schedule as `sxsw-<year>.prev.json`. `SXSW_BASE_URL` points the scraper, `check` and `refresh` at another host, such as the local stub in `scripts/stub.ts`.
+
 ## Schedule JSON Structure (2026 shown as an example)
 
 ```json
