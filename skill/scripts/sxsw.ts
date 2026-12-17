@@ -145,9 +145,28 @@ function loadSchedule(): Schedule {
       process.exit(1);
     }
     _schedule = JSON.parse(fs.readFileSync(SCHEDULE_FILE, 'utf8'));
+    for (const e of _schedule!.events) e.tags = normaliseTags(e.tags);
   }
   return _schedule!;
 }
+
+// Older scrapes stored tags as the site's objects ({ id, name, ... }); every
+// reader expects names, so an object becomes its name and empty tags go.
+function normaliseTags(tags: unknown): string[] {
+  if (!Array.isArray(tags)) return [];
+  const names: string[] = [];
+  for (const t of tags) {
+    const name = typeof t === 'string' ? t
+      : t && typeof t === 'object' && typeof (t as { name?: unknown }).name === 'string' ? (t as { name: string }).name
+      : '';
+    if (name.trim()) names.push(name);
+  }
+  return names;
+}
+
+// The same older scrapes indexed those objects under the key "[object Object]",
+// which would match any track query containing "object".
+const STALE_TRACK_KEY = '[object Object]';
 
 function loadIndex(): SearchIndex {
   if (!_index) {
@@ -157,6 +176,7 @@ function loadIndex(): SearchIndex {
       process.exit(1);
     }
     _index = JSON.parse(fs.readFileSync(INDEX_FILE, 'utf8'));
+    if (_index!.byTrack) delete _index!.byTrack[STALE_TRACK_KEY];
   }
   return _index!;
 }
