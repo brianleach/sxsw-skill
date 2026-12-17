@@ -126,7 +126,8 @@ test('info counts match the fixture and the calendar', () => {
 });
 
 // The bundled 2026 data must answer exactly as it did before the CLI became
-// year-agnostic, apart from the data age lines and field added since.
+// year-agnostic, apart from the data age lines and field added since, and the
+// JSON tags, which are now names rather than the scraped tag objects.
 test('2026 events --date 2026-03-14 matches the pre-change output', () => {
   const env = { SXSW_NOW: '2026-12-01T12:00:00Z' };
   const text = run(['events', '--date', '2026-03-14'], env, null);
@@ -143,6 +144,44 @@ test('2026 events --date 2026-03-14 matches the pre-change output', () => {
   delete parsed.data_age;
   assert.equal(
     createHash('sha256').update(JSON.stringify(parsed, null, 2) + '\n').digest('hex'),
-    '99ec2d3612eeb4a4a8abcc425b1c56e406549501659e1876041a46c82e1a1d4e',
+    '7c4165b59d9c1b2978ac9cbbc99c1699208b7238596bf48b993c0a01eed94e30',
   );
+});
+
+// FX001 carries tags in the older object shape (one with an empty name) and the
+// index carries the stale "[object Object]" track key those scrapes wrote.
+test('events --track with no match exits 0 on object-shaped tags', () => {
+  const { code, data } = json(['events', '--track', 'zzzz']);
+  assert.equal(code, 0);
+  assert.equal(data.total_matching, 0);
+});
+
+test('events --track never matches through the stale [object Object] key', () => {
+  const { code, data } = json(['events', '--track', 'object']);
+  assert.equal(code, 0);
+  assert.equal(data.total_matching, 0);
+});
+
+test('events --track finds an event by an object tag name', () => {
+  const { code, data } = json(['events', '--track', 'hydroponics']);
+  assert.equal(code, 0);
+  assert.equal(data.total_matching, 1);
+  assert.equal(data.events[0].id, 'FX001');
+  assert.deepEqual(data.events[0].tags, ['Gardening', 'Hydroponics']);
+});
+
+test('events --search falls back to object tag names', () => {
+  const hit = json(['events', '--search', 'hydroponics']);
+  assert.equal(hit.code, 0);
+  assert.equal(hit.data.total_matching, 1);
+  assert.equal(hit.data.events[0].id, 'FX001');
+  const miss = json(['events', '--search', 'zzzz']);
+  assert.equal(miss.code, 0);
+  assert.equal(miss.data.total_matching, 0);
+});
+
+test('the stale track key is not counted as a track', () => {
+  assert.equal(json(['info']).data.counts.tracks, 4);
+  const names = json(['tracks']).data.tracks.map((t: { key?: string; name?: string }) => t.key ?? t.name);
+  assert.ok(!names.includes('[object Object]'));
 });
